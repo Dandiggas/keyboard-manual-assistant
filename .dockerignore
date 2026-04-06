@@ -1,0 +1,26 @@
+# Git
+.git
+.gitignore
+
+# Docker files not needed in context
+docker-compose.yml
+Dockerfile*
+
+# Large sample files not needed in containers
+*.pdf
+
+# Python cache
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info
+.eggs
+
+# IDE
+.vscode
+.idea
+
+# Documentation
+*.md

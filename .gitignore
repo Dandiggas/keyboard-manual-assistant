@@ -1,0 +1,14 @@
+# Personal learning notes
+LEARNING_LOG.md
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# Downloaded models (large binary files)
+models/
+
+# Environment
+.env
