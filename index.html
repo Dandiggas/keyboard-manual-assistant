@@ -1,230 +1,218 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="h-full">
 <head>
     <meta charset="UTF-8">
-    <title>PDF QA System</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Keyboard Manual Assistant</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        surface: { 50: '#f8fafc', 100: '#f1f5f9', 200: '#e2e8f0', 700: '#334155', 800: '#1e293b', 900: '#0f172a', 950: '#020617' },
+                        accent: { DEFAULT: '#6366f1', light: '#818cf8', dark: '#4f46e5' },
+                    }
+                }
+            }
+        }
+    </script>
     <style>
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            max-width: 1000px;
-            margin: 0 auto;
-            padding: 20px;
-            background: #f5f5f5;
-        }
-
-        .header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 20px;
-        }
-
-        .pdf-controls {
-            display: flex;
-            gap: 10px;
-            align-items: center;
-        }
-
-        select {
-            padding: 8px;
-            border-radius: 5px;
-            border: 1px solid #ddd;
-        }
-
-        .chat-container {
-            background: white;
-            border-radius: 10px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-            padding: 20px;
-            margin-bottom: 20px;
-            height: 500px;
-            overflow-y: auto;
-        }
-
-        .upload-modal {
-            display: none;
-            position: fixed;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            background: rgba(0,0,0,0.5);
-            justify-content: center;
-            align-items: center;
-        }
-
-        .upload-content {
-            background: white;
-            padding: 20px;
-            border-radius: 10px;
-            width: 80%;
-            max-width: 500px;
-            text-align: center;
-        }
-
-        .spinner {
-            display: none;
-            width: 40px;
-            height: 40px;
-            border: 4px solid #f3f3f3;
-            border-top: 4px solid #3498db;
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-            margin: 10px auto;
-        }
-
-        @keyframes spin {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-        }
-
-        .message {
-            margin: 10px 0;
-            padding: 10px 15px;
-            border-radius: 10px;
-            max-width: 80%;
-            white-space: pre-wrap;
-            word-wrap: break-word;
-        }
-
-        .user-message {
-            background: #007bff;
-            color: white;
-            margin-left: auto;
-        }
-
-        .assistant-message {
-            background: #e9ecef;
-            color: black;
-            margin-right: auto;
-        }
-
-        .message-content {
-            margin-bottom: 5px;
-        }
-
-        .input-container {
-            display: flex;
-            gap: 10px;
-            margin-top: 20px;
-        }
-
-        input, button {
-            padding: 10px;
-            border: 1px solid #ddd;
-            border-radius: 5px;
-            font-size: 16px;
-        }
-
-        input {
-            flex: 1;
-        }
-
-        button {
-            background: #007bff;
-            color: white;
-            border: none;
-            cursor: pointer;
-            padding: 10px 20px;
-        }
-
-        button:disabled {
-            background: #ccc;
-        }
-
-        .typing-indicator {
-            display: none;
-            color: #666;
-            font-style: italic;
-            margin: 10px 0;
-        }
-
-        .source {
-            font-size: 0.8em;
-            color: #666;
-            margin-top: 5px;
-            position: relative;
-            cursor: pointer;
-        }
-
-        .source-chunks {
-            text-decoration: underline dotted;
-        }
-
-        .source-context {
-            display: none;
-            position: relative;
-            left: 0;
-            background: #f8f9fa;
-            border: 1px solid #dee2e6;
-            border-radius: 4px;
-            padding: 8px;
-            font-size: 0.9em;
-            width: 300px;
-            max-height: 200px;
-            overflow-y: auto;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-            z-index: 1000;
-            white-space: pre-wrap;
-            word-wrap: break-word;
-        }
-
-        .source:hover .source-context {
-            display: block;
-        }
-
-        .status {
-            margin: 10px 0;
-            padding: 10px;
-            border-radius: 5px;
-            display: none;
-        }
-
-        .status.error {
-            background: #ffebee;
-            color: #c62828;
-        }
-
-        .status.success {
-            background: #e8f5e9;
-            color: #2e7d32;
-        }
+        @keyframes pulse-dot { 0%, 80%, 100% { opacity: 0.3; transform: scale(0.8); } 40% { opacity: 1; transform: scale(1); } }
+        .typing-dot { animation: pulse-dot 1.4s infinite ease-in-out; }
+        .typing-dot:nth-child(2) { animation-delay: 0.2s; }
+        .typing-dot:nth-child(3) { animation-delay: 0.4s; }
+        .scrollbar-thin::-webkit-scrollbar { width: 6px; }
+        .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
+        .scrollbar-thin::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+        .drop-active { border-color: #6366f1 !important; background: rgba(99, 102, 241, 0.05) !important; }
     </style>
 </head>
-<body>
-    <div class="header">
-        <div class="pdf-controls">
-            <select id="pdfSelect">
-                <option value="">No PDF selected</option>
-            </select>
-            <button onclick="showUploadModal()">Upload New PDF</button>
+<body class="h-full bg-surface-950 text-slate-200 flex flex-col">
+
+    <!-- Header -->
+    <header class="border-b border-surface-800 bg-surface-900/80 backdrop-blur-sm sticky top-0 z-10">
+        <div class="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
+            <div class="flex items-center gap-3">
+                <div class="w-9 h-9 rounded-lg bg-accent flex items-center justify-center text-white font-bold text-sm">KB</div>
+                <div>
+                    <h1 class="text-base font-semibold text-white leading-tight">Keyboard Manual Assistant</h1>
+                    <p class="text-xs text-slate-400">Upload a manual, ask anything</p>
+                </div>
+            </div>
+            <div class="flex items-center gap-3">
+                <select id="pdfSelect" class="bg-surface-800 border border-surface-700 text-sm text-slate-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent cursor-pointer">
+                    <option value="">No manual loaded</option>
+                </select>
+                <button onclick="showUploadModal()" class="bg-accent hover:bg-accent-dark text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors flex items-center gap-2">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                    Upload
+                </button>
+            </div>
         </div>
-    </div>
+    </header>
 
-    <div class="upload-modal" id="uploadModal">
-        <div class="upload-content">
-            <h2>Upload PDF</h2>
-            <p>Drag & drop a PDF file here or click to select</p>
-            <input type="file" id="fileInput" accept=".pdf" style="display: none">
-            <button onclick="document.getElementById('fileInput').click()">Select File</button>
-            <div class="spinner" id="uploadSpinner"></div>
-            <div id="uploadStatus" class="status"></div>
-            <button onclick="closeUploadModal()">Close</button>
+    <!-- Chat Area -->
+    <main class="flex-1 overflow-hidden flex flex-col max-w-4xl w-full mx-auto">
+        <div id="chatContainer" class="flex-1 overflow-y-auto px-4 py-6 space-y-4 scrollbar-thin">
+
+            <!-- Welcome message -->
+            <div id="welcomeMessage" class="flex flex-col items-center justify-center h-full text-center py-20">
+                <div class="w-16 h-16 rounded-2xl bg-surface-800 border border-surface-700 flex items-center justify-center mb-5">
+                    <svg class="w-8 h-8 text-accent-light" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
+                </div>
+                <h2 class="text-lg font-semibold text-white mb-2">Welcome to Keyboard Manual Assistant</h2>
+                <p class="text-slate-400 text-sm max-w-md mb-6">Upload your keyboard manual PDF and ask questions about shortcuts, key mappings, configuration, and more.</p>
+                <div class="flex flex-wrap justify-center gap-2">
+                    <button onclick="fillQuestion('How do I remap keys?')" class="text-xs bg-surface-800 hover:bg-surface-700 border border-surface-700 text-slate-300 px-3 py-1.5 rounded-full transition-colors">How do I remap keys?</button>
+                    <button onclick="fillQuestion('What are the default shortcuts?')" class="text-xs bg-surface-800 hover:bg-surface-700 border border-surface-700 text-slate-300 px-3 py-1.5 rounded-full transition-colors">What are the default shortcuts?</button>
+                    <button onclick="fillQuestion('How do I connect via Bluetooth?')" class="text-xs bg-surface-800 hover:bg-surface-700 border border-surface-700 text-slate-300 px-3 py-1.5 rounded-full transition-colors">How do I connect via Bluetooth?</button>
+                </div>
+            </div>
+
+            <!-- Typing indicator -->
+            <div id="typingIndicator" class="hidden flex items-start gap-3">
+                <div class="w-7 h-7 rounded-lg bg-surface-800 border border-surface-700 flex items-center justify-center flex-shrink-0">
+                    <span class="text-xs font-bold text-accent-light">KB</span>
+                </div>
+                <div class="bg-surface-800 border border-surface-700 rounded-2xl rounded-tl-md px-4 py-3">
+                    <div class="flex gap-1.5">
+                        <div class="typing-dot w-2 h-2 bg-slate-400 rounded-full"></div>
+                        <div class="typing-dot w-2 h-2 bg-slate-400 rounded-full"></div>
+                        <div class="typing-dot w-2 h-2 bg-slate-400 rounded-full"></div>
+                    </div>
+                </div>
+            </div>
         </div>
-    </div>
 
-    <div class="chat-container" id="chatContainer">
-        <div class="typing-indicator">AI is processing your question...</div>
-    </div>
+        <!-- Input Area -->
+        <div class="border-t border-surface-800 bg-surface-900/60 backdrop-blur-sm px-4 py-4">
+            <div class="flex gap-3 items-end">
+                <input
+                    type="text"
+                    id="userInput"
+                    placeholder="Ask about your keyboard manual..."
+                    class="flex-1 bg-surface-800 border border-surface-700 text-white placeholder-slate-500 text-sm rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent transition-colors"
+                >
+                <button onclick="sendMessage()" id="sendButton" class="bg-accent hover:bg-accent-dark disabled:bg-surface-700 disabled:text-slate-500 text-white p-3 rounded-xl transition-colors flex-shrink-0">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M12 5l7 7-7 7"/></svg>
+                </button>
+            </div>
+            <p class="text-xs text-slate-500 mt-2 text-center">Answers are based only on your uploaded manual. <span id="activeManual" class="text-accent-light"></span></p>
+        </div>
+    </main>
 
-    <div class="input-container" id="inputContainer">
-        <input type="text" id="userInput" placeholder="Ask a question...">
-        <button onclick="sendMessage()" id="sendButton">Ask</button>
+    <!-- Upload Modal -->
+    <div id="uploadModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+        <div class="bg-surface-900 border border-surface-700 rounded-2xl w-full max-w-md mx-4 overflow-hidden shadow-2xl">
+            <div class="flex items-center justify-between px-6 pt-5 pb-0">
+                <h2 class="text-lg font-semibold text-white">Upload Manual</h2>
+                <button onclick="closeUploadModal()" class="text-slate-400 hover:text-white transition-colors p-1">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <div class="p-6">
+                <div id="dropZone" class="border-2 border-dashed border-surface-700 rounded-xl p-8 text-center transition-colors cursor-pointer" onclick="document.getElementById('fileInput').click()">
+                    <input type="file" id="fileInput" accept=".pdf" class="hidden">
+                    <div id="dropContent">
+                        <svg class="w-10 h-10 text-slate-500 mx-auto mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/></svg>
+                        <p class="text-sm text-slate-300 font-medium mb-1">Drop your PDF here</p>
+                        <p class="text-xs text-slate-500">or click to browse</p>
+                    </div>
+                    <div id="uploadProgress" class="hidden">
+                        <div class="w-10 h-10 border-3 border-surface-700 border-t-accent rounded-full animate-spin mx-auto mb-3"></div>
+                        <p class="text-sm text-slate-300">Processing manual...</p>
+                        <p class="text-xs text-slate-500 mt-1">This may take a moment</p>
+                    </div>
+                </div>
+                <div id="uploadStatus" class="hidden mt-3 text-sm px-4 py-2.5 rounded-lg"></div>
+            </div>
+        </div>
     </div>
 
     <script>
         const API_URL = 'http://localhost:9000';
         let currentPdfId = null;
+
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replaceAll('&', '&amp;')
+                .replaceAll('<', '&lt;')
+                .replaceAll('>', '&gt;')
+                .replaceAll('"', '&quot;')
+                .replaceAll("'", '&#39;');
+        }
+
+        function getLangfuseTraceUrl(metadata = {}) {
+            return metadata.langfuse_trace_url || metadata.diagnostics?.langfuse_trace_url || '';
+        }
+
+        function renderAssistantMeta(metadata = {}) {
+            const traceUrl = getLangfuseTraceUrl(metadata);
+            const requestId = metadata.request_id || metadata.diagnostics?.request_id || '';
+            const failureCategory = metadata.failure_category || '';
+            const parts = [];
+
+            if (traceUrl) {
+                parts.push(`
+                    <a
+                        href="${escapeHtml(traceUrl)}"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex items-center gap-1 rounded-full border border-surface-700 bg-surface-900/80 px-2.5 py-1 text-xs text-sky-300 hover:border-sky-400/60 hover:text-sky-200"
+                    >
+                        View trace in Langfuse
+                    </a>
+                `);
+            }
+
+            if (requestId) {
+                parts.push(`
+                    <span class="rounded-full border border-surface-700 bg-surface-900/80 px-2.5 py-1 font-mono text-[11px] text-slate-400">
+                        ${escapeHtml(requestId)}
+                    </span>
+                `);
+            }
+
+            if (failureCategory) {
+                parts.push(`
+                    <span class="rounded-full border border-amber-500/20 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300">
+                        ${escapeHtml(failureCategory)}
+                    </span>
+                `);
+            }
+
+            if (!parts.length) {
+                return '';
+            }
+
+            return `
+                <div class="assistant-meta mt-3 flex flex-wrap items-center gap-2 border-t border-surface-700 pt-3">
+                    ${parts.join('')}
+                </div>
+            `;
+        }
+
+        async function parseApiError(response, fallbackMessage) {
+            try {
+                const payload = await response.json();
+                if (payload && payload.detail) {
+                    if (typeof payload.detail === 'string') return payload.detail;
+                    if (payload.detail.message) {
+                        const requestId = payload.detail.request_id ? ` (${payload.detail.request_id})` : '';
+                        return `${payload.detail.message}${requestId}`;
+                    }
+                }
+            } catch (error) {
+                console.error('Failed to parse API error payload:', error);
+            }
+            return fallbackMessage;
+        }
+
+        function fillQuestion(text) {
+            document.getElementById('userInput').value = text;
+            document.getElementById('userInput').focus();
+        }
 
         class MessageManager {
             constructor() {
@@ -233,66 +221,74 @@
                 this.chatContainer = document.getElementById('chatContainer');
             }
 
-            createMessage(isUser, content = '', sources = null, context = null) {
-                const messageDiv = document.createElement('div');
-                messageDiv.className = `message ${isUser ? 'user-message' : 'assistant-message'}`;
+            createMessage(isUser, content = '', metadata = null) {
+                // Hide welcome message on first interaction
+                const welcome = document.getElementById('welcomeMessage');
+                if (welcome) welcome.remove();
 
-                const contentDiv = document.createElement('div');
-                contentDiv.className = 'message-content';
-                contentDiv.textContent = content;
-                messageDiv.appendChild(contentDiv);
+                const messageMetadata = metadata || {};
+                const hasMeta = Boolean(
+                    getLangfuseTraceUrl(messageMetadata)
+                    || messageMetadata.request_id
+                    || messageMetadata.failure_category
+                );
 
-                if (sources && sources.length > 0) {
-                    const sourceDiv = document.createElement('div');
-                    sourceDiv.className = 'source';
-                    
-                    const chunksSpan = document.createElement('span');
-                    chunksSpan.className = 'source-chunks';
-                    chunksSpan.textContent = `Source: Chunk ${sources.map(s => s.chunk_id).join(', ')}`;
-                    sourceDiv.appendChild(chunksSpan);
+                const wrapper = document.createElement('div');
+                wrapper.className = `flex items-start gap-3 ${isUser ? 'justify-end' : ''}`;
 
-                    if (context) {
-                        const contextDiv = document.createElement('div');
-                        contextDiv.className = 'source-context';
-                        contextDiv.textContent = context;
-                        sourceDiv.appendChild(contextDiv);
-                    }
-
-                    messageDiv.appendChild(sourceDiv);
+                if (!isUser) {
+                    const avatar = document.createElement('div');
+                    avatar.className = 'w-7 h-7 rounded-lg bg-surface-800 border border-surface-700 flex items-center justify-center flex-shrink-0';
+                    avatar.innerHTML = '<span class="text-xs font-bold text-accent-light">KB</span>';
+                    wrapper.appendChild(avatar);
                 }
 
-                this.chatContainer.insertBefore(
-                    messageDiv, 
-                    document.querySelector('.typing-indicator')
-                );
+                const bubble = document.createElement('div');
+                if (isUser) {
+                    bubble.className = 'bg-accent text-white rounded-2xl rounded-tr-md px-4 py-2.5 max-w-[75%] text-sm';
+                } else {
+                    bubble.className = 'bg-surface-800 border border-surface-700 text-slate-200 rounded-2xl rounded-tl-md px-4 py-2.5 max-w-[75%] text-sm';
+                }
+
+                const contentDiv = document.createElement('div');
+                contentDiv.className = 'message-content whitespace-pre-wrap break-words leading-relaxed';
+                contentDiv.textContent = content;
+                bubble.appendChild(contentDiv);
+
+                if (!isUser && hasMeta) {
+                    const metaDiv = document.createElement('div');
+                    metaDiv.innerHTML = renderAssistantMeta(messageMetadata);
+                    bubble.appendChild(metaDiv.firstElementChild);
+                }
+
+                wrapper.appendChild(bubble);
+                wrapper._assistantMetadata = messageMetadata;
+
+                const typingIndicator = document.getElementById('typingIndicator');
+                this.chatContainer.insertBefore(wrapper, typingIndicator);
                 this.chatContainer.scrollTop = this.chatContainer.scrollHeight;
-                return messageDiv;
+                return wrapper;
             }
 
             updateAssistantMessage(content) {
                 if (!this.currentMessageDiv) {
                     this.currentMessageDiv = this.createMessage(false);
                 }
-                
-                // If this is the first content and it's just whitespace, ignore it
-                if (!this.currentMessageContent && content.trim() === '') {
-                    return;
-                }
-                
+
+                if (!this.currentMessageContent && content.trim() === '') return;
+
                 this.currentMessageContent += content;
                 const contentDiv = this.currentMessageDiv.querySelector('.message-content');
-                
-                // Remove leading whitespace only at the start of the message
+
                 let displayContent = this.currentMessageContent;
                 if (displayContent.length === content.length) {
                     displayContent = displayContent.trimStart();
                 }
-                
+
                 contentDiv.textContent = displayContent;
                 this.chatContainer.scrollTop = this.chatContainer.scrollHeight;
             }
-            
-            // Add new method to handle end of stream
+
             finalizeAssistantMessage() {
                 if (this.currentMessageDiv) {
                     const contentDiv = this.currentMessageDiv.querySelector('.message-content');
@@ -301,9 +297,41 @@
                 }
             }
 
-            startNewAssistantMessage(sources = null, context = null) {
-                this.currentMessageDiv = this.createMessage(false, '', sources, context);
+            startNewAssistantMessage(metadata = null) {
+                this.currentMessageDiv = this.createMessage(false, '', metadata);
                 this.currentMessageContent = '';
+            }
+
+            updateAssistantMetadata(metadataUpdate = {}) {
+                if (!this.currentMessageDiv) return;
+
+                const existing = this.currentMessageDiv._assistantMetadata || {};
+                const merged = {
+                    ...existing,
+                    ...metadataUpdate,
+                    diagnostics: {
+                        ...(existing.diagnostics || {}),
+                        ...(metadataUpdate.diagnostics || {}),
+                    },
+                };
+
+                this.currentMessageDiv._assistantMetadata = merged;
+
+                const existingMeta = this.currentMessageDiv.querySelector('.assistant-meta');
+                const nextMetaMarkup = renderAssistantMeta(merged);
+
+                if (existingMeta && nextMetaMarkup) {
+                    existingMeta.outerHTML = nextMetaMarkup;
+                } else if (existingMeta && !nextMetaMarkup) {
+                    existingMeta.remove();
+                } else if (!existingMeta && nextMetaMarkup) {
+                    const bubble = this.currentMessageDiv.lastElementChild;
+                    const metaWrapper = document.createElement('div');
+                    metaWrapper.innerHTML = nextMetaMarkup;
+                    bubble.appendChild(metaWrapper.firstElementChild);
+                }
+
+                this.chatContainer.scrollTop = this.chatContainer.scrollHeight;
             }
 
             addUserMessage(content) {
@@ -322,10 +350,10 @@
             try {
                 const response = await fetch(`${API_URL}/pdfs`);
                 if (!response.ok) throw new Error('Failed to fetch PDFs');
-                
+
                 const data = await response.json();
                 const select = document.getElementById('pdfSelect');
-                
+
                 data.pdfs.forEach(pdf => {
                     const option = document.createElement('option');
                     option.value = pdf.id;
@@ -334,69 +362,86 @@
                 });
             } catch (error) {
                 console.error('Error loading PDFs:', error);
-                showStatus(`Error loading PDFs: ${error.message}`, 'error');
             }
         }
 
         document.getElementById('pdfSelect').addEventListener('change', (e) => {
             currentPdfId = e.target.value;
-            document.getElementById('userInput').placeholder = 
-                currentPdfId ? "Ask a question about your PDF..." : "Ask a general question...";
+            const activeManual = document.getElementById('activeManual');
+            const selectedText = e.target.options[e.target.selectedIndex].text;
+            activeManual.textContent = currentPdfId ? `Active: ${selectedText}` : '';
+            document.getElementById('userInput').placeholder =
+                currentPdfId ? `Ask about ${selectedText}...` : "Ask about your keyboard manual...";
         });
 
+        // Upload modal
         function showUploadModal() {
-            document.getElementById('uploadModal').style.display = 'flex';
+            document.getElementById('uploadModal').classList.remove('hidden');
+            document.getElementById('uploadModal').classList.add('flex');
         }
 
         function closeUploadModal() {
-            document.getElementById('uploadModal').style.display = 'none';
+            document.getElementById('uploadModal').classList.add('hidden');
+            document.getElementById('uploadModal').classList.remove('flex');
+            // Reset state
+            document.getElementById('dropContent').classList.remove('hidden');
+            document.getElementById('uploadProgress').classList.add('hidden');
         }
 
         const uploadModal = document.getElementById('uploadModal');
+        const dropZone = document.getElementById('dropZone');
         const fileInput = document.getElementById('fileInput');
-        const uploadStatus = document.getElementById('uploadStatus');
-        const uploadSpinner = document.getElementById('uploadSpinner');
 
         uploadModal.addEventListener('click', (e) => {
             if (e.target === uploadModal) closeUploadModal();
         });
 
-        uploadModal.addEventListener('dragover', (e) => {
+        dropZone.addEventListener('dragover', (e) => {
             e.preventDefault();
+            dropZone.classList.add('drop-active');
         });
 
-        uploadModal.addEventListener('drop', (e) => {
+        dropZone.addEventListener('dragleave', () => {
+            dropZone.classList.remove('drop-active');
+        });
+
+        dropZone.addEventListener('drop', (e) => {
             e.preventDefault();
+            dropZone.classList.remove('drop-active');
             const file = e.dataTransfer.files[0];
             if (file && file.type === 'application/pdf') {
                 handleFileUpload(file);
             } else {
-                showStatus('Please upload a PDF file', 'error');
+                showUploadStatus('Please upload a PDF file', 'error');
             }
         });
 
         fileInput.addEventListener('change', (e) => {
             const file = e.target.files[0];
-            if (file) {
-                handleFileUpload(file);
-            }
+            if (file) handleFileUpload(file);
         });
 
-        function showStatus(message, type) {
-            uploadStatus.textContent = message;
-            uploadStatus.className = `status ${type}`;
-            uploadStatus.style.display = 'block';
-            setTimeout(() => {
-                uploadStatus.style.display = 'none';
-            }, 5000);
+        function showUploadStatus(message, type, allowHtml = false) {
+            const status = document.getElementById('uploadStatus');
+            if (allowHtml) {
+                status.innerHTML = message;
+            } else {
+                status.textContent = message;
+            }
+            status.className = type === 'error'
+                ? 'mt-3 text-sm px-4 py-2.5 rounded-lg bg-red-500/10 text-red-400 border border-red-500/20'
+                : 'mt-3 text-sm px-4 py-2.5 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20';
+            status.classList.remove('hidden');
         }
 
         async function handleFileUpload(file) {
             const formData = new FormData();
             formData.append('file', file);
 
-            uploadSpinner.style.display = 'block';
-            
+            document.getElementById('dropContent').classList.add('hidden');
+            document.getElementById('uploadProgress').classList.remove('hidden');
+            document.getElementById('uploadStatus').classList.add('hidden');
+
             try {
                 const response = await fetch(`${API_URL}/upload`, {
                     method: 'POST',
@@ -404,37 +449,52 @@
                 });
 
                 if (!response.ok) {
-                    throw new Error(`Upload failed: ${response.statusText}`);
+                    throw new Error(await parseApiError(response, `Upload failed: ${response.statusText}`));
                 }
 
                 const result = await response.json();
-                showStatus('PDF uploaded successfully!', 'success');
-                
+                const uploadTraceLink = result.langfuse_trace_url
+                    ? ` <a href="${escapeHtml(result.langfuse_trace_url)}" target="_blank" rel="noopener noreferrer" class="underline decoration-emerald-300/60 underline-offset-2 hover:text-emerald-200">View trace in Langfuse</a>.`
+                    : '';
+                showUploadStatus(
+                    `&ldquo;${escapeHtml(file.name)}&rdquo; uploaded and indexed successfully.${uploadTraceLink}`,
+                    'success',
+                    true,
+                );
+
                 const select = document.getElementById('pdfSelect');
                 const option = document.createElement('option');
                 option.value = result.pdf_id;
-                option.textContent = result.pdf_id;
+                option.textContent = file.name.replace('.pdf', '');
                 select.appendChild(option);
                 select.value = result.pdf_id;
                 currentPdfId = result.pdf_id;
 
+                document.getElementById('activeManual').textContent = `Active: ${file.name.replace('.pdf', '')}`;
+
+                setTimeout(closeUploadModal, 1500);
+
             } catch (error) {
-                showStatus(`Error: ${error.message}`, 'error');
+                showUploadStatus(`Error: ${error.message}`, 'error');
             } finally {
-                uploadSpinner.style.display = 'none';
+                document.getElementById('dropContent').classList.remove('hidden');
+                document.getElementById('uploadProgress').classList.add('hidden');
             }
         }
 
         async function processStreamChunk(chunk) {
             const lines = chunk.split('\n').filter(line => line.trim());
-            
+
             for (const line of lines) {
                 try {
                     const data = JSON.parse(line);
-                    
+
                     switch (data.type) {
                         case 'metadata':
-                            messageManager.startNewAssistantMessage(data.sources, data.context);
+                            messageManager.startNewAssistantMessage(data);
+                            break;
+                        case 'complete':
+                            messageManager.updateAssistantMetadata(data);
                             break;
                         case 'chunk':
                             messageManager.updateAssistantMessage(data.content);
@@ -445,8 +505,9 @@
                             console.warn(`Unknown chunk type: ${data.type}`);
                     }
                 } catch (e) {
-                    console.error('Error processing chunk:', e);
-                    showStatus(`Error: ${e.message}`, 'error');
+                    if (e.message !== `Unexpected token 'd', "data: [DONE]" is not valid JSON`) {
+                        console.error('Error processing chunk:', e);
+                    }
                 }
             }
         }
@@ -457,56 +518,48 @@
             if (!content) return;
 
             const sendButton = document.getElementById('sendButton');
-            const typingIndicator = document.querySelector('.typing-indicator');
-            
+            const typingIndicator = document.getElementById('typingIndicator');
+
             userInput.value = '';
             userInput.disabled = true;
             sendButton.disabled = true;
-            
+
             messageManager.addUserMessage(content);
-            typingIndicator.style.display = 'block';
+            typingIndicator.classList.remove('hidden');
             messageManager.reset();
 
             try {
-                const requestBody = {
-                    question: content,
-                    chat_history: []
-                };
-
-                if (currentPdfId) {
-                    requestBody.pdf_id = currentPdfId;
-                }
+                const requestBody = { question: content, chat_history: [] };
+                if (currentPdfId) requestBody.pdf_id = currentPdfId;
 
                 const response = await fetch(`${API_URL}/ask`, {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json'
-                    },
+                    headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(requestBody)
                 });
 
                 if (!response.ok) {
-                    throw new Error(`Request failed: ${response.statusText}`);
+                    throw new Error(await parseApiError(response, `Request failed: ${response.statusText}`));
                 }
 
                 const reader = response.body.getReader();
                 const decoder = new TextDecoder();
-                
+
                 while (true) {
                     const {value, done} = await reader.read();
                     if (done) {
                         messageManager.finalizeAssistantMessage();
                         break;
                     }
-                    
-                    const chunk = decoder.decode(value);
-                    await processStreamChunk(chunk);
+                    await processStreamChunk(decoder.decode(value));
                 }
 
             } catch (error) {
-                showStatus(`Error: ${error.message}`, 'error');
+                messageManager.startNewAssistantMessage();
+                messageManager.updateAssistantMessage(`Something went wrong: ${error.message}`);
+                messageManager.finalizeAssistantMessage();
             } finally {
-                typingIndicator.style.display = 'none';
+                typingIndicator.classList.add('hidden');
                 userInput.disabled = false;
                 sendButton.disabled = false;
                 userInput.focus();
@@ -514,9 +567,12 @@
         }
 
         document.getElementById('userInput').addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') {
-                sendMessage();
-            }
+            if (e.key === 'Enter') sendMessage();
+        });
+
+        // Escape to close modal
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') closeUploadModal();
         });
 
         loadPDFs();

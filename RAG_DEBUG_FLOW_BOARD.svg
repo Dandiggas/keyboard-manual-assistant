@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1120" viewBox="0 0 1600 1120" role="img" aria-labelledby="title desc">
+  <title id="title">RAG Debug Flow Board</title>
+  <desc id="desc">Box and arrow diagram showing how the keyboard manual assistant ingests PDFs, retrieves chunks, constructs prompts, generates answers, and exposes debug data.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#374151" />
+    </marker>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#000000" flood-opacity="0.10" />
+    </filter>
+    <style>
+      .title { font: 700 28px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #111827; }
+      .subtitle { font: 500 14px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #475569; }
+      .group-title { font: 700 18px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #0f172a; }
+      .box-title { font: 700 16px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #111827; }
+      .box-text { font: 500 13px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #334155; }
+      .small-text { font: 500 12px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #475569; }
+      .note-title { font: 700 16px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #7f1d1d; }
+      .note-text { font: 500 13px ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #7f1d1d; }
+      .panel { fill: #ffffff; stroke: #cbd5e1; stroke-width: 2; rx: 22; ry: 22; filter: url(#shadow); }
+      .group { fill: #fffdf9; stroke: #d6d3d1; stroke-width: 2.5; stroke-dasharray: 10 8; rx: 26; ry: 26; }
+      .ingest { fill: #fff7ed; stroke: #fb923c; stroke-width: 2.5; rx: 18; ry: 18; filter: url(#shadow); }
+      .retrieve { fill: #eff6ff; stroke: #60a5fa; stroke-width: 2.5; rx: 18; ry: 18; filter: url(#shadow); }
+      .generate { fill: #ecfdf5; stroke: #34d399; stroke-width: 2.5; rx: 18; ry: 18; filter: url(#shadow); }
+      .debug { fill: #f8fafc; stroke: #94a3b8; stroke-width: 2.5; rx: 18; ry: 18; filter: url(#shadow); }
+      .warning { fill: #fef2f2; stroke: #f87171; stroke-width: 2.5; rx: 18; ry: 18; filter: url(#shadow); }
+      .arrow { stroke: #374151; stroke-width: 3; fill: none; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1600" height="1120" fill="#fffaf3" />
+
+  <text x="52" y="52" class="title">Keyboard Manual Assistant, RAG Debug Flow</text>
+  <text x="52" y="78" class="subtitle">Open this when the debug panel feels confusing. It shows what the system is actually doing, box by box.</text>
+
+  <rect x="40" y="108" width="360" height="820" class="group" />
+  <text x="62" y="142" class="group-title">1. Ingestion, done once per PDF</text>
+
+  <rect x="78" y="176" width="284" height="86" class="ingest" />
+  <text x="102" y="208" class="box-title">Upload PDF</text>
+  <text x="102" y="230" class="box-text">The manual file is sent to</text>
+  <text x="102" y="248" class="box-text">the FastAPI backend.</text>
+
+  <rect x="78" y="296" width="284" height="96" class="ingest" />
+  <text x="102" y="328" class="box-title">Extract text with PyPDF2</text>
+  <text x="102" y="350" class="box-text">The PDF is parsed into raw text.</text>
+  <text x="102" y="368" class="box-text">If parsing fails, ingestion fails.</text>
+
+  <rect x="78" y="426" width="284" height="96" class="ingest" />
+  <text x="102" y="458" class="box-title">Split into chunks</text>
+  <text x="102" y="480" class="box-text">TokenTextSplitter breaks the</text>
+  <text x="102" y="498" class="box-text">manual into searchable chunks.</text>
+
+  <rect x="78" y="556" width="284" height="96" class="ingest" />
+  <text x="102" y="588" class="box-title">Embed each chunk</text>
+  <text x="102" y="610" class="box-text">The embeddings service converts</text>
+  <text x="102" y="628" class="box-text">each chunk into a vector.</text>
+
+  <rect x="78" y="686" width="284" height="124" class="ingest" />
+  <text x="102" y="718" class="box-title">Store vectors in Qdrant</text>
+  <text x="102" y="740" class="box-text">Each chunk vector is stored under</text>
+  <text x="102" y="758" class="box-text">the uploaded PDF collection, plus</text>
+  <text x="102" y="776" class="box-text">chunk metadata like chunk ID.</text>
+
+  <line x1="220" y1="262" x2="220" y2="296" class="arrow" />
+  <line x1="220" y1="392" x2="220" y2="426" class="arrow" />
+  <line x1="220" y1="522" x2="220" y2="556" class="arrow" />
+  <line x1="220" y1="652" x2="220" y2="686" class="arrow" />
+
+  <rect x="430" y="108" width="472" height="458" class="group" />
+  <text x="452" y="142" class="group-title">2. Retrieval, done on every question</text>
+
+  <rect x="468" y="182" width="180" height="82" class="retrieve" />
+  <text x="492" y="214" class="box-title">User question</text>
+  <text x="492" y="236" class="box-text">"How do I split the</text>
+  <text x="492" y="254" class="box-text">keyboard?"</text>
+
+  <rect x="468" y="310" width="180" height="94" class="retrieve" />
+  <text x="492" y="342" class="box-title">Embed question</text>
+  <text x="492" y="364" class="box-text">Turn the question into a</text>
+  <text x="492" y="382" class="box-text">query vector.</text>
+
+  <rect x="468" y="450" width="202" height="94" class="retrieve" />
+  <text x="492" y="482" class="box-title">Search Qdrant</text>
+  <text x="492" y="504" class="box-text">Search the selected</text>
+  <text x="492" y="522" class="box-text">`pdf_id` collection against</text>
+  <text x="492" y="540" class="box-text">stored chunk vectors.</text>
+
+  <rect x="706" y="450" width="158" height="94" class="retrieve" />
+  <text x="730" y="482" class="box-title">Top 2 chunks</text>
+  <text x="730" y="504" class="box-text">Nearest vector</text>
+  <text x="730" y="522" class="box-text">matches come back.</text>
+
+  <line x1="558" y1="264" x2="558" y2="310" class="arrow" />
+  <line x1="558" y1="404" x2="558" y2="450" class="arrow" />
+  <line x1="670" y1="497" x2="706" y2="497" class="arrow" />
+
+  <rect x="430" y="600" width="472" height="328" class="group" />
+  <text x="452" y="634" class="group-title">3. Prompting and generation</text>
+
+  <rect x="468" y="682" width="202" height="102" class="generate" />
+  <text x="492" y="714" class="box-title">Build context</text>
+  <text x="492" y="736" class="box-text">Concatenate the returned</text>
+  <text x="492" y="754" class="box-text">top chunks into context.</text>
+
+  <rect x="706" y="682" width="158" height="102" class="generate" />
+  <text x="730" y="714" class="box-title">Build prompt</text>
+  <text x="730" y="736" class="box-text">System rules plus</text>
+  <text x="730" y="754" class="box-text">retrieved context.</text>
+
+  <rect x="468" y="818" width="202" height="90" class="generate" />
+  <text x="492" y="850" class="box-title">LocalAI generates</text>
+  <text x="492" y="872" class="box-text">The model answers from</text>
+  <text x="492" y="890" class="box-text">the retrieved context.</text>
+
+  <rect x="706" y="818" width="158" height="90" class="generate" />
+  <text x="730" y="850" class="box-title">Answer in UI</text>
+  <text x="730" y="872" class="box-text">The answer is streamed</text>
+  <text x="730" y="890" class="box-text">back to the frontend.</text>
+
+  <line x1="785" y1="544" x2="785" y2="682" class="arrow" />
+  <line x1="670" y1="733" x2="706" y2="733" class="arrow" />
+  <line x1="569" y1="784" x2="569" y2="818" class="arrow" />
+  <line x1="670" y1="863" x2="706" y2="863" class="arrow" />
+
+  <rect x="948" y="108" width="612" height="820" class="group" />
+  <text x="970" y="142" class="group-title">4. What the debug panel is actually showing</text>
+
+  <rect x="986" y="178" width="536" height="184" class="debug" />
+  <text x="1010" y="210" class="box-title">Top Retrieved Chunks</text>
+  <text x="1010" y="236" class="box-text">These are the raw top vector-search results from Qdrant.</text>
+  <text x="1010" y="256" class="box-text">They are not guaranteed to be correct.</text>
+  <text x="1010" y="276" class="box-text">They are what retrieval selected and what the model saw.</text>
+  <text x="1010" y="300" class="small-text">Source: direct output of the Qdrant search step.</text>
+  <text x="1010" y="330" class="note-title">Important</text>
+  <text x="1010" y="356" class="note-text">If these chunks look wrong, retrieval is failing.</text>
+
+  <rect x="986" y="404" width="248" height="90" class="debug" />
+  <text x="1010" y="436" class="box-title">Request ID</text>
+  <text x="1010" y="458" class="box-text">One unique ID for</text>
+  <text x="1010" y="476" class="box-text">this ask request.</text>
+
+  <rect x="1274" y="404" width="248" height="90" class="debug" />
+  <text x="1298" y="436" class="box-title">Failure Category</text>
+  <text x="1298" y="458" class="box-text">Current failure state,</text>
+  <text x="1298" y="476" class="box-text">if one exists.</text>
+
+  <rect x="986" y="530" width="248" height="144" class="debug" />
+  <text x="1010" y="562" class="box-title">Stage Timings</text>
+  <text x="1010" y="584" class="box-text">How long embedding,</text>
+  <text x="1010" y="602" class="box-text">retrieval, prompt assembly,</text>
+  <text x="1010" y="620" class="box-text">LLM generation, and total took.</text>
+  <text x="1010" y="650" class="small-text">Source: backend timing helper.</text>
+
+  <rect x="1274" y="530" width="248" height="144" class="debug" />
+  <text x="1298" y="562" class="box-title">Token Usage</text>
+  <text x="1298" y="584" class="box-text">Estimated question,</text>
+  <text x="1298" y="602" class="box-text">context, prompt, output,</text>
+  <text x="1298" y="620" class="box-text">and total tokens.</text>
+  <text x="1298" y="650" class="small-text">Source: prompt and output estimates.</text>
+
+  <rect x="986" y="712" width="536" height="184" class="warning" />
+  <text x="1010" y="744" class="box-title">Mental model</text>
+  <text x="1010" y="770" class="box-text">The panel is not saying:</text>
+  <text x="1034" y="792" class="note-text">"These chunks prove the answer is correct."</text>
+  <text x="1010" y="824" class="box-text">The panel is saying:</text>
+  <text x="1034" y="846" class="note-text">"These are the chunks retrieval selected and passed to the model."</text>
+  <text x="1010" y="876" class="box-text">Good chunks + bad answer, generation issue.</text>
+  <text x="1010" y="894" class="box-text">Bad chunks + bad answer, retrieval issue.</text>
+
+  <text x="1186" y="1000" text-anchor="middle" class="subtitle">If the panel looks weird, that is often the clue. It is exposing the weak step.</text>
+</svg>

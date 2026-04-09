@@ -45,7 +45,7 @@ services:
       - LOG_LEVEL=INFO
       - MODELS_PATH=/models
     volumes:
-      - ../models:/models:cached
+      - ./models:/models:cached
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/v1/models"]
       interval: 600s
@@ -67,6 +67,11 @@ services:
       - QDRANT_HOST=qdrant
       - QDRANT_PORT=6333
       - LOCALAI_URL=http://localai:8080/v1
+      - LANGFUSE_PUBLIC_KEY
+      - LANGFUSE_SECRET_KEY
+      - LANGFUSE_BASE_URL
+      - LANGFUSE_TRACING_ENVIRONMENT=local
+      - LANGFUSE_RELEASE=keyboard-manual-assistant
     depends_on:
       embeddings:
         condition: service_healthy

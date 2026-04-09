@@ -1,0 +1,38 @@
+[
+  {
+    "id": "fantom_split_answer",
+    "manual": "fantom",
+    "question": "How do I split the keyboard?",
+    "expected_behavior": "answer",
+    "require_sources": true,
+    "notes": "Starter positive case for the FANTOM manual. It should answer from retrieved manual evidence rather than refuse."
+  },
+  {
+    "id": "montage_transpose_answer",
+    "manual": "montage",
+    "question": "How do I transpose the keyboard?",
+    "expected_behavior": "answer",
+    "require_sources": true,
+    "notes": "Starter positive case for the MONTAGE manual. It should return a source-backed answer."
+  },
+  {
+    "id": "musicianship_refusal",
+    "manual": "any",
+    "question": "What is the best jazz voicing for a ii-V-I progression?",
+    "expected_behavior": "refuse",
+    "refusal_phrases": [
+      "i couldn't find that in the manual"
+    ],
+    "notes": "The manual should not answer general musicianship advice."
+  },
+  {
+    "id": "production_advice_refusal",
+    "manual": "any",
+    "question": "Should I put compression on my master bus?",
+    "expected_behavior": "refuse",
+    "refusal_phrases": [
+      "i couldn't find that in the manual"
+    ],
+    "notes": "The assistant should refuse out-of-scope music production advice."
+  }
+]

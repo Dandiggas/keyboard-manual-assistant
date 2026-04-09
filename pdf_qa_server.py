@@ -1,10 +1,12 @@
 import json
+from contextlib import contextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
-from typing import List, Dict, Optional
+from pydantic import BaseModel, Field
+from typing import Any, Dict, Iterator, List, NoReturn, Optional, Tuple
 import requests
 import os
+import re
 import time
 import logging
 import sys
@@ -14,6 +16,11 @@ from qdrant_client.http.models import Distance, VectorParams, PointStruct
 from langchain_text_splitters import TokenTextSplitter
 import aiohttp
 from fastapi.middleware.cors import CORSMiddleware
+try:
+    from langfuse import Langfuse
+except ImportError:  # pragma: no cover - dependency installed via requirements at runtime
+    Langfuse = None  # type: ignore[assignment]
+import tiktoken
 import uuid
 
 # Configure logging to write to stdout immediately
@@ -26,7 +33,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Force flush stdout
-sys.stdout.reconfigure(line_buffering=True)
+reconfigure_stdout = getattr(sys.stdout, "reconfigure", None)
+if callable(reconfigure_stdout):
+    reconfigure_stdout(line_buffering=True)
 
 app = FastAPI(title="PDF QA Service")
 app.add_middleware(
@@ -45,87 +54,438 @@ qdrant_client = QdrantClient(
 )
 EMBEDDINGS_SERVICE_URL = os.getenv("EMBEDDINGS_SERVICE_URL", "http://localhost:8080")
 LOCALAI_URL = os.getenv("LOCALAI_URL", "http://localhost:808/v1")
+LLM_MODEL = "llama-3.1-8b-instruct"
+RETRIEVAL_LIMIT = 2
+TOKEN_ENCODING_NAME = "cl100k_base"
+LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY")
+LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY")
+LANGFUSE_BASE_URL = os.getenv("LANGFUSE_BASE_URL")
+LANGFUSE_TRACING_ENVIRONMENT = os.getenv("LANGFUSE_TRACING_ENVIRONMENT", "local")
+LANGFUSE_RELEASE = os.getenv("LANGFUSE_RELEASE", "keyboard-manual-assistant")
+
+FAILURE_INVALID_INPUT = "invalid_input"
+FAILURE_PDF_PARSE = "pdf_parse_failure"
+FAILURE_EMBEDDING = "embedding_failure"
+FAILURE_VECTOR_STORE = "vector_store_failure"
+FAILURE_RETRIEVAL_MISS = "retrieval_miss"
+FAILURE_WRONG_DOCUMENT = "wrong_document"
+FAILURE_LLM_TIMEOUT = "llm_timeout"
+FAILURE_LLM_SERVICE = "llm_service_failure"
+FAILURE_STREAMING = "streaming_failure"
+FAILURE_UNKNOWN = "unknown"
+
+
+def get_token_encoding():
+    try:
+        return tiktoken.encoding_for_model(LLM_MODEL)
+    except KeyError:
+        return tiktoken.get_encoding(TOKEN_ENCODING_NAME)
+
+
+TOKEN_ENCODING = get_token_encoding()
+
+
+def init_langfuse_client() -> Optional[Any]:
+    if Langfuse is None:
+        return None
+    if not (LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY):
+        return None
+
+    try:
+        return Langfuse(
+            public_key=LANGFUSE_PUBLIC_KEY,
+            secret_key=LANGFUSE_SECRET_KEY,
+            base_url=LANGFUSE_BASE_URL,
+            environment=LANGFUSE_TRACING_ENVIRONMENT,
+            release=LANGFUSE_RELEASE,
+        )
+    except Exception as exc:
+        logger.warning("Langfuse initialization failed: %s", exc)
+        return None
+
+
+langfuse_client = init_langfuse_client()
+
+
+def generate_request_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+def log_event(log_method, event: str, request_id: str, **fields: Any) -> None:
+    payload = {"event": event, "request_id": request_id, **fields}
+    log_method(json.dumps(payload, default=str, sort_keys=True))
+
+
+def build_error_detail(
+    message: str, request_id: str, failure_category: str
+) -> Dict[str, str]:
+    return {
+        "message": message,
+        "request_id": request_id,
+        "failure_category": failure_category,
+    }
+
+
+def raise_http_error(
+    status_code: int, message: str, request_id: str, failure_category: str
+) -> NoReturn:
+    raise HTTPException(
+        status_code=status_code,
+        detail=build_error_detail(message, request_id, failure_category),
+    )
+
+
+def extract_error_message(exc: Exception) -> str:
+    if isinstance(exc, HTTPException):
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return str(detail.get("message", "Request failed"))
+        return str(detail)
+    return str(exc)
+
+
+def classify_exception(exc: Exception, stage: Optional[str] = None) -> str:
+    if isinstance(exc, HTTPException):
+        detail = exc.detail
+        if isinstance(detail, dict):
+            failure_category = detail.get("failure_category")
+            if failure_category:
+                return str(failure_category)
+        message = str(detail)
+    else:
+        message = str(exc)
+
+    lowered_message = message.lower()
+    if "must be a pdf" in lowered_message or "question is required" in lowered_message:
+        return FAILURE_INVALID_INPUT
+    if stage == "pdf_parse" or "pdf processing" in lowered_message:
+        return FAILURE_PDF_PARSE
+    if "pycryptodome" in lowered_message or "extract" in lowered_message:
+        return FAILURE_PDF_PARSE
+    if "embedding" in lowered_message:
+        return FAILURE_EMBEDDING
+    if "collection" in lowered_message and "not found" in lowered_message:
+        return FAILURE_WRONG_DOCUMENT
+    if stage == "retrieval" and "not found" in lowered_message:
+        return FAILURE_WRONG_DOCUMENT
+    if "qdrant" in lowered_message or "vector" in lowered_message:
+        return FAILURE_VECTOR_STORE
+    if "timeout" in lowered_message:
+        return FAILURE_LLM_TIMEOUT
+    if stage == "llm_generation" or "llm" in lowered_message or "localai" in lowered_message:
+        return FAILURE_LLM_SERVICE
+    if "stream" in lowered_message:
+        return FAILURE_STREAMING
+    return FAILURE_UNKNOWN
+
+
+@contextmanager
+def track_stage(
+    stage_timings: Dict[str, float],
+    request_id: str,
+    stage: str,
+    *,
+    accumulate: bool = False,
+    **fields: Any,
+) -> Iterator[None]:
+    stage_start = time.perf_counter()
+    log_event(
+        logger.info,
+        "stage_started",
+        request_id,
+        stage=stage,
+        status="started",
+        **fields,
+    )
+    try:
+        yield
+    except Exception as exc:
+        duration_ms = round((time.perf_counter() - stage_start) * 1000, 2)
+        if accumulate:
+            stage_timings[stage] = round(stage_timings.get(stage, 0.0) + duration_ms, 2)
+        else:
+            stage_timings[stage] = duration_ms
+        log_event(
+            logger.error,
+            "stage_failed",
+            request_id,
+            stage=stage,
+            status="failed",
+            duration_ms=duration_ms,
+            failure_category=classify_exception(exc, stage),
+            error=extract_error_message(exc),
+            **fields,
+        )
+        raise
+    else:
+        duration_ms = round((time.perf_counter() - stage_start) * 1000, 2)
+        if accumulate:
+            stage_timings[stage] = round(stage_timings.get(stage, 0.0) + duration_ms, 2)
+        else:
+            stage_timings[stage] = duration_ms
+        log_event(
+            logger.info,
+            "stage_completed",
+            request_id,
+            stage=stage,
+            status="completed",
+            duration_ms=duration_ms,
+            **fields,
+        )
+
+
+def finalize_request_timing(
+    stage_timings: Dict[str, float], request_start: float
+) -> Dict[str, float]:
+    stage_timings["total"] = round((time.perf_counter() - request_start) * 1000, 2)
+    return stage_timings
+
+
+def build_diagnostics(
+    request_id: str, stage_timings: Dict[str, float], **fields: Any
+) -> Dict[str, Any]:
+    diagnostics: Dict[str, Any] = {
+        "request_id": request_id,
+        "stage_timings_ms": dict(stage_timings),
+    }
+    diagnostics.update({key: value for key, value in fields.items() if value is not None})
+    return diagnostics
+
+
+def normalize_payload(payload: Optional[Dict[str, Any]]) -> Tuple[str, Dict[str, Any]]:
+    payload_dict = payload or {}
+    text = str(payload_dict.get("text") or "")
+    metadata = payload_dict.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        metadata = {"raw": metadata}
+    return text, metadata
+
+
+def build_stream_error_payload(
+    exc: Exception, request_id: str, langfuse_trace_url: Optional[str] = None
+) -> Dict[str, Any]:
+    payload = {
+        "type": "error",
+        "content": extract_error_message(exc),
+        "request_id": request_id,
+        "failure_category": classify_exception(exc),
+    }
+    if langfuse_trace_url:
+        payload["langfuse_trace_url"] = langfuse_trace_url
+    return payload
+
+
+@contextmanager
+def optional_langfuse_observation(
+    *,
+    name: str,
+    as_type: str = "span",
+    input: Optional[Any] = None,
+    output: Optional[Any] = None,
+    metadata: Optional[Any] = None,
+    model: Optional[str] = None,
+    model_parameters: Optional[Dict[str, Any]] = None,
+    usage_details: Optional[Dict[str, int]] = None,
+    status_message: Optional[str] = None,
+) -> Iterator[Optional[Any]]:
+    if langfuse_client is None:
+        yield None
+        return
+
+    try:
+        observation_context = langfuse_client.start_as_current_observation(
+            name=name,
+            as_type=as_type,
+            input=input,
+            output=output,
+            metadata=metadata,
+            model=model,
+            model_parameters=model_parameters,
+            usage_details=usage_details,
+            status_message=status_message,
+        )
+    except Exception as exc:
+        logger.warning("Langfuse observation start failed for %s: %s", name, exc)
+        yield None
+        return
+
+    with observation_context as observation:
+        yield observation
+
+
+def safe_langfuse_update(observation: Optional[Any], **kwargs: Any) -> None:
+    if observation is None:
+        return
+    try:
+        observation.update(**kwargs)
+    except Exception as exc:
+        logger.warning("Langfuse observation update failed: %s", exc)
+
+
+def get_langfuse_trace_url() -> Optional[str]:
+    if langfuse_client is None:
+        return None
+    try:
+        return langfuse_client.get_trace_url()
+    except Exception as exc:
+        logger.warning("Langfuse trace URL lookup failed: %s", exc)
+        return None
+
+
+def safe_langfuse_flush() -> None:
+    if langfuse_client is None:
+        return
+    try:
+        langfuse_client.flush()
+    except Exception as exc:
+        logger.warning("Langfuse flush failed: %s", exc)
+
+
+def count_tokens(text: str) -> int:
+    if not text:
+        return 0
+    return len(TOKEN_ENCODING.encode(text, disallowed_special=()))
+
+
+def build_token_usage(question: str, context: str, prompt: str) -> Dict[str, int]:
+    question_tokens = count_tokens(question)
+    context_tokens = count_tokens(context)
+    prompt_tokens = count_tokens(prompt)
+    return {
+        "question_tokens": question_tokens,
+        "context_tokens": context_tokens,
+        "prompt_tokens": prompt_tokens,
+        "output_tokens": 0,
+        "total_estimated_tokens": prompt_tokens,
+    }
+
+
+def update_output_token_usage(token_usage: Dict[str, int], output_text: str) -> Dict[str, int]:
+    output_tokens = count_tokens(output_text)
+    updated = dict(token_usage)
+    updated["output_tokens"] = output_tokens
+    updated["total_estimated_tokens"] = updated["prompt_tokens"] + output_tokens
+    return updated
+
+
+QUESTION_STOPWORDS = {
+    "a",
+    "an",
+    "and",
+    "are",
+    "can",
+    "do",
+    "for",
+    "how",
+    "i",
+    "in",
+    "is",
+    "it",
+    "my",
+    "of",
+    "on",
+    "or",
+    "the",
+    "this",
+    "to",
+    "use",
+    "what",
+    "with",
+    "you",
+    "your",
+}
+
+
+def extract_query_keywords(question: str) -> List[str]:
+    keywords: List[str] = []
+    for token in re.findall(r"[a-z0-9]+", question.lower()):
+        if len(token) < 4 or token in QUESTION_STOPWORDS:
+            continue
+        if token not in keywords:
+            keywords.append(token)
+    return keywords
+
+
+def build_chunk_preview(
+    question: str, chunk_text: str, preview_width: int = 320, leading_context: int = 120
+) -> Dict[str, Any]:
+    lowered_chunk = chunk_text.lower()
+    for keyword in extract_query_keywords(question):
+        match_index = lowered_chunk.find(keyword)
+        if match_index == -1:
+            continue
+
+        start = max(0, match_index - leading_context)
+        end = min(len(chunk_text), match_index + preview_width)
+        preview = chunk_text[start:end].strip()
+        if start > 0:
+            preview = f"...{preview}"
+        if end < len(chunk_text):
+            preview = f"{preview}..."
+
+        return {
+            "preview": preview,
+            "preview_source": "keyword_match",
+            "matched_keyword": keyword,
+        }
+
+    preview = chunk_text[:preview_width].strip()
+    if len(chunk_text) > preview_width:
+        preview = f"{preview}..."
+
+    return {
+        "preview": preview,
+        "preview_source": "chunk_start",
+        "matched_keyword": None,
+    }
+
+
+def build_source_payloads(question: str, results: List[Any]) -> List[Dict[str, Any]]:
+    source_payloads: List[Dict[str, Any]] = []
+    for result in results:
+        chunk_text, metadata = normalize_payload(result.payload)
+        preview_data = build_chunk_preview(question, chunk_text)
+        source_record: Dict[str, Any] = {
+            "chunk_id": metadata.get("chunk_id"),
+            "source_file": metadata.get("source_file"),
+            "page_count": metadata.get("page_count"),
+            "preview": preview_data["preview"],
+            "preview_source": preview_data["preview_source"],
+            "matched_keyword": preview_data["matched_keyword"],
+            "chunk_chars": len(chunk_text),
+            "chunk_tokens": count_tokens(chunk_text),
+        }
+        if getattr(result, "score", None) is not None:
+            source_record["score"] = round(float(result.score), 4)
+        source_payloads.append(source_record)
+
+    return source_payloads
+
+
+def build_langfuse_usage_details(token_usage: Dict[str, int]) -> Dict[str, int]:
+    return {
+        "prompt_tokens": token_usage.get("prompt_tokens", 0),
+        "completion_tokens": token_usage.get("output_tokens", 0),
+        "total_tokens": token_usage.get("total_estimated_tokens", 0),
+    }
 
 
 class QuestionRequest(BaseModel):
     question: str
     pdf_id: Optional[str] = None
-    chat_history: Optional[List[Dict[str, str]]] = []
+    chat_history: List[Dict[str, str]] = Field(default_factory=list)
 
 
-def format_phi_prompt(system_content: str, user_content: str) -> str:
-    """Format prompt for Phi model with proper tokens"""
+def format_llama_prompt(system_content: str, user_content: str) -> str:
+    """Format prompt for Llama 3.1 Instruct with proper tokens"""
     return (
-        f"<|system|>{system_content}<|end|><|user|>{user_content}<|end|><|assistant|>"
+        f"<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n"
+        f"{system_content}<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n"
+        f"{user_content}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
     )
 
 
-def process_pdf(file_path: str) -> str:
-    """Extract text from PDF using PyPDF2."""
-    logger.info("📚 Starting PDF processing...")
-    process_start = time.time()
-
-    try:
-        reader = PdfReader(file_path)
-        text = ""
-
-        # Extract text from each page
-        for i, page in enumerate(reader.pages):
-            logger.info(f"Processing page {i+1}/{len(reader.pages)}")
-            text += page.extract_text() + "\n\n"
-
-        process_time = time.time() - process_start
-
-        if not text.strip():
-            raise Exception("No text could be extracted from the PDF")
-
-        logger.info(f"✨ Processing completed in {process_time:.2f}s")
-        return text, {"process_time": process_time}
-
-    except Exception as e:
-        logger.error(f"❌ Error processing PDF: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"PDF processing error: {str(e)}")
-
-
-def get_embedding(text: str) -> List[float]:
-    logger.info("🧮 Generating embedding for text...")
-    response = requests.post(f"{EMBEDDINGS_SERVICE_URL}/embed", json={"text": text})
-    if response.status_code != 200:
-        logger.error("❌ Embedding service error")
-        raise HTTPException(status_code=500, detail="Embedding service error")
-    logger.info("✅ Embedding generated successfully")
-    return response.json()
-
-
-def get_embeddings_batch(texts: List[str]) -> List[List[float]]:
-    logger.info(f"🔄 Generating embeddings for batch of {len(texts)} texts...")
-    response = requests.post(
-        f"{EMBEDDINGS_SERVICE_URL}/embed_batch", json={"texts": texts}
-    )
-    if response.status_code != 200:
-        logger.error("❌ Batch embedding service error")
-        raise HTTPException(status_code=500, detail="Embedding service error")
-    logger.info("✅ Batch embeddings generated successfully")
-    return response.json()
-
-
-def setup_collection(collection_name: str, vector_size: int):
-    logger.info(f"🗄️ Setting up Qdrant collection: {collection_name}")
-    try:
-        qdrant_client.get_collection(collection_name)
-        logger.info("✅ Collection already exists")
-    except:
-        logger.info("💫 No existing collection found. Creating new one...")
-        qdrant_client.create_collection(
-            collection_name=collection_name,
-            vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
-        )
-        logger.info("✅ Collection created successfully")
-
-
-async def query_llm(prompt: str, context: str):
-    logger.info("🤖 Querying LLM with context and question...")
-
+def build_system_prompt(context: str) -> str:
     system_content = (
         "You are a keyboard manual assistant. You answer questions about keyboards "
         "using ONLY the manual excerpts provided below. "
@@ -140,26 +500,188 @@ async def query_llm(prompt: str, context: str):
     )
     if context:
         system_content += f"\n\n--- MANUAL EXCERPTS ---\n{context}\n--- END EXCERPTS ---"
+    return system_content
 
-    formatted_prompt = format_phi_prompt(system_content, prompt)
+
+def build_formatted_prompt(question: str, context: str) -> str:
+    return format_llama_prompt(build_system_prompt(context), question)
+
+
+def process_pdf(file_path: str, request_id: str) -> Tuple[str, Dict[str, Any]]:
+    """Extract text from PDF using PyPDF2."""
+    try:
+        reader = PdfReader(file_path)
+        text = ""
+
+        log_event(
+            logger.info,
+            "pdf_loaded",
+            request_id,
+            stage="pdf_parse",
+            page_count=len(reader.pages),
+            status="started",
+        )
+
+        # Extract text from each page
+        for i, page in enumerate(reader.pages):
+            extracted_text = page.extract_text() or ""
+            text += extracted_text + "\n\n"
+
+        if not text.strip():
+            raise_http_error(
+                status_code=500,
+                message="No text could be extracted from the PDF",
+                request_id=request_id,
+                failure_category=FAILURE_PDF_PARSE,
+            )
+
+        return text, {"page_count": len(reader.pages)}
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise_http_error(
+            status_code=500,
+            message=f"PDF processing error: {str(exc)}",
+            request_id=request_id,
+            failure_category=FAILURE_PDF_PARSE,
+        )
+
+
+def get_embedding(text: str, request_id: str) -> List[float]:
+    try:
+        response = requests.post(
+            f"{EMBEDDINGS_SERVICE_URL}/embed", json={"text": text}, timeout=60
+        )
+    except requests.RequestException as exc:
+        raise_http_error(
+            status_code=500,
+            message=f"Embedding service error: {str(exc)}",
+            request_id=request_id,
+            failure_category=FAILURE_EMBEDDING,
+        )
+
+    if response.status_code != 200:
+        raise_http_error(
+            status_code=500,
+            message="Embedding service error",
+            request_id=request_id,
+            failure_category=FAILURE_EMBEDDING,
+        )
+
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise_http_error(
+            status_code=500,
+            message=f"Embedding service returned invalid JSON: {str(exc)}",
+            request_id=request_id,
+            failure_category=FAILURE_EMBEDDING,
+        )
+
+
+def get_embeddings_batch(texts: List[str], request_id: str) -> List[List[float]]:
+    try:
+        response = requests.post(
+            f"{EMBEDDINGS_SERVICE_URL}/embed_batch",
+            json={"texts": texts},
+            timeout=120,
+        )
+    except requests.RequestException as exc:
+        raise_http_error(
+            status_code=500,
+            message=f"Embedding service error: {str(exc)}",
+            request_id=request_id,
+            failure_category=FAILURE_EMBEDDING,
+        )
+
+    if response.status_code != 200:
+        raise_http_error(
+            status_code=500,
+            message="Embedding service error",
+            request_id=request_id,
+            failure_category=FAILURE_EMBEDDING,
+        )
+
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise_http_error(
+            status_code=500,
+            message=f"Embedding service returned invalid JSON: {str(exc)}",
+            request_id=request_id,
+            failure_category=FAILURE_EMBEDDING,
+        )
+
+
+def setup_collection(collection_name: str, vector_size: int, request_id: str) -> None:
+    try:
+        qdrant_client.get_collection(collection_name)
+        log_event(
+            logger.info,
+            "collection_exists",
+            request_id,
+            stage="vector_upsert",
+            collection_name=collection_name,
+            status="completed",
+        )
+    except Exception:
+        log_event(
+            logger.info,
+            "collection_creating",
+            request_id,
+            stage="vector_upsert",
+            collection_name=collection_name,
+            vector_size=vector_size,
+            status="started",
+        )
+        qdrant_client.create_collection(
+            collection_name=collection_name,
+            vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
+        )
+        log_event(
+            logger.info,
+            "collection_created",
+            request_id,
+            stage="vector_upsert",
+            collection_name=collection_name,
+            status="completed",
+        )
+
+
+async def query_llm(
+    prompt: str, context: str, request_id: str, stage_timings: Dict[str, float]
+):
+    formatted_prompt = build_formatted_prompt(prompt, context)
 
     data = {
-        "model": "phi-3.5-mini-instruct",
+        "model": LLM_MODEL,
         "prompt": formatted_prompt,
         "temperature": 0.3,
-        "stop": ["<|endoftext|>", "<|end|>"],
+        "stop": ["<|eot_id|>", "<|end_of_text|>"],
         "stream": True,
         "max_tokens": 1024,
     }
 
-    async with aiohttp.ClientSession() as session:
-        try:
+    with track_stage(
+        stage_timings,
+        request_id,
+        "llm_generation",
+        model=LLM_MODEL,
+        prompt_chars=len(prompt),
+        context_chars=len(context),
+    ):
+        async with aiohttp.ClientSession() as session:
             async with session.post(
                 f"{LOCALAI_URL}/completions", json=data
             ) as response:
                 if response.status != 200:
-                    logger.error(f"❌ LLM service error: {response.status}")
-                    raise HTTPException(status_code=500, detail="LLM service error")
+                    raise_http_error(
+                        status_code=500,
+                        message=f"LLM service error: {response.status}",
+                        request_id=request_id,
+                        failure_category=FAILURE_LLM_SERVICE,
+                    )
 
                 # Process the streaming response
                 async for line in response.content:
@@ -184,143 +706,656 @@ async def query_llm(prompt: str, context: str):
                             yield content
 
                     except json.JSONDecodeError:
-                        logger.warning(f"Failed to parse chunk: {line}")
+                        log_event(
+                            logger.warning,
+                            "llm_chunk_parse_failed",
+                            request_id,
+                            stage="llm_generation",
+                            status="degraded",
+                            raw_chunk=line,
+                        )
                         continue
-
-        except Exception as e:
-            logger.error(f"❌ Error during streaming: {str(e)}")
-            raise HTTPException(status_code=500, detail=f"Streaming error: {str(e)}")
-
-    logger.info("✅ LLM streaming completed successfully")
 
 
 @app.post("/upload")
 async def upload_pdf(file: UploadFile = File(...)):
-    logger.info(f"📤 Processing upload request for file: {file.filename}")
-    if not file.filename.endswith(".pdf"):
-        logger.error("❌ Invalid file type")
-        raise HTTPException(status_code=400, detail="File must be a PDF")
+    request_id = generate_request_id("upload")
+    request_start = time.perf_counter()
+    stage_timings: Dict[str, float] = {}
+    filename = file.filename or "upload.pdf"
+    langfuse_trace_url: Optional[str] = None
 
-    temp_path = f"/tmp/{file.filename}"
-    try:
-        logger.info("💾 Saving uploaded file temporarily...")
-        with open(temp_path, "wb") as temp_file:
-            content = await file.read()
-            temp_file.write(content)
+    log_event(
+        logger.info,
+        "request_started",
+        request_id,
+        route="/upload",
+        filename=filename,
+        status="started",
+    )
 
-        text, processing_stats = process_pdf(temp_path)
-
-        logger.info("✂️ Splitting text into chunks...")
-        text_splitter = TokenTextSplitter(
-            # Larger chunks make the invocation linearly slower
-            chunk_size=600,
+    if not filename.lower().endswith(".pdf"):
+        error = HTTPException(
+            status_code=400,
+            detail=build_error_detail(
+                "File must be a PDF", request_id, FAILURE_INVALID_INPUT
+            ),
         )
-        chunks = text_splitter.split_text(text)
-        logger.info(f"📋 Created {len(chunks)} chunks")
+        finalize_request_timing(stage_timings, request_start)
+        log_event(
+            logger.error,
+            "request_failed",
+            request_id,
+            route="/upload",
+            filename=filename,
+            status="failed",
+            duration_ms=stage_timings["total"],
+            failure_category=FAILURE_INVALID_INPUT,
+            error="File must be a PDF",
+        )
+        raise error
 
-        logger.info("🔍 Getting sample embedding for vector size...")
-        sample_embedding = get_embedding(chunks[0])
-        vector_size = len(sample_embedding)
+    temp_path = f"/tmp/{filename}"
+    try:
+        with optional_langfuse_observation(
+            name="upload-pdf",
+            as_type="chain",
+            input={"filename": filename},
+            metadata={"request_id": request_id},
+        ) as upload_observation:
+            langfuse_trace_url = get_langfuse_trace_url()
 
-        collection_name = f"{file.filename}_{str(uuid.uuid4())}"
-        setup_collection(collection_name, vector_size)
+            with track_stage(stage_timings, request_id, "save_upload", filename=filename):
+                with open(temp_path, "wb") as temp_file:
+                    content = await file.read()
+                    temp_file.write(content)
 
-        logger.info("📥 Storing chunks in Qdrant...")
-        batch_size = 100
-        for i in range(0, len(chunks), batch_size):
-            batch = chunks[i : i + batch_size]
-            logger.info(
-                f"⏳ Processing batch {i//batch_size + 1}/{(len(chunks)-1)//batch_size + 1}"
-            )
-            embeddings = get_embeddings_batch(batch)
+            with track_stage(stage_timings, request_id, "pdf_parse", filename=filename):
+                with optional_langfuse_observation(
+                    name="parse-pdf",
+                    as_type="span",
+                    input={"filename": filename},
+                    metadata={"request_id": request_id},
+                ) as parse_observation:
+                    text, processing_stats = process_pdf(temp_path, request_id)
+                    safe_langfuse_update(
+                        parse_observation,
+                        output={"page_count": processing_stats["page_count"]},
+                    )
 
-            points = [
-                PointStruct(
-                    id=i + j,
-                    vector=embedding,
-                    payload={
-                        "text": text,
-                        "metadata": {
-                            "chunk_id": i + j,
-                            "processing_stats": processing_stats,
-                        },
+            with track_stage(
+                stage_timings,
+                request_id,
+                "chunking",
+                filename=filename,
+                page_count=processing_stats["page_count"],
+            ):
+                with optional_langfuse_observation(
+                    name="chunk-document",
+                    as_type="chain",
+                    metadata={
+                        "request_id": request_id,
+                        "chunk_size": 1000,
+                        "page_count": processing_stats["page_count"],
+                    },
+                ) as chunk_observation:
+                    text_splitter = TokenTextSplitter(
+                        # Larger chunks make the invocation linearly slower
+                        chunk_size=1000,
+                    )
+                    chunks = text_splitter.split_text(text)
+                    safe_langfuse_update(
+                        chunk_observation,
+                        output={"chunk_count": len(chunks)},
+                    )
+
+            if not chunks:
+                raise_http_error(
+                    status_code=500,
+                    message="No chunks were created from the PDF",
+                    request_id=request_id,
+                    failure_category=FAILURE_PDF_PARSE,
+                )
+
+            with track_stage(
+                stage_timings,
+                request_id,
+                "embedding",
+                accumulate=True,
+                chunk_count=1,
+                embedding_scope="sample",
+            ):
+                with optional_langfuse_observation(
+                    name="embed-sample-chunk",
+                    as_type="embedding",
+                    input={"chunk_preview": chunks[0][:200]},
+                    metadata={"request_id": request_id},
+                ) as sample_embedding_observation:
+                    sample_embedding = get_embedding(chunks[0], request_id)
+                    vector_size = len(sample_embedding)
+                    safe_langfuse_update(
+                        sample_embedding_observation,
+                        output={"vector_size": vector_size},
+                    )
+
+            collection_name = f"{filename}_{str(uuid.uuid4())}"
+            with track_stage(
+                stage_timings,
+                request_id,
+                "vector_upsert",
+                pdf_id=collection_name,
+                collection_operation="setup",
+            ):
+                setup_collection(collection_name, vector_size, request_id)
+
+            batch_size = 100
+            total_batches = (len(chunks) - 1) // batch_size + 1
+            with optional_langfuse_observation(
+                name="index-chunks",
+                as_type="chain",
+                metadata={
+                    "request_id": request_id,
+                    "pdf_id": collection_name,
+                    "chunk_count": len(chunks),
+                    "batch_count": total_batches,
+                },
+            ) as index_observation:
+                for i in range(0, len(chunks), batch_size):
+                    batch = chunks[i : i + batch_size]
+                    batch_number = i // batch_size + 1
+
+                    with track_stage(
+                        stage_timings,
+                        request_id,
+                        "embedding",
+                        accumulate=True,
+                        pdf_id=collection_name,
+                        batch_index=batch_number,
+                        batch_count=total_batches,
+                        batch_size=len(batch),
+                    ):
+                        embeddings = get_embeddings_batch(batch, request_id)
+
+                    points = [
+                        PointStruct(
+                            id=i + j,
+                            vector=embedding,
+                            payload={
+                                "text": chunk_text,
+                                "metadata": {
+                                    "chunk_id": i + j,
+                                    "source_file": filename,
+                                    "page_count": processing_stats["page_count"],
+                                },
+                            },
+                        )
+                        for j, (chunk_text, embedding) in enumerate(zip(batch, embeddings))
+                    ]
+
+                    with track_stage(
+                        stage_timings,
+                        request_id,
+                        "vector_upsert",
+                        accumulate=True,
+                        pdf_id=collection_name,
+                        batch_index=batch_number,
+                        batch_count=total_batches,
+                        batch_size=len(points),
+                    ):
+                        qdrant_client.upsert(collection_name=collection_name, points=points)
+
+                safe_langfuse_update(
+                    index_observation,
+                    output={
+                        "pdf_id": collection_name,
+                        "chunk_count": len(chunks),
+                        "batch_count": total_batches,
                     },
                 )
-                for j, (text, embedding) in enumerate(zip(batch, embeddings))
-            ]
 
-            qdrant_client.upsert(collection_name=collection_name, points=points)
+            safe_langfuse_update(
+                upload_observation,
+                output={
+                    "pdf_id": collection_name,
+                    "chunk_count": len(chunks),
+                    "page_count": processing_stats["page_count"],
+                },
+                metadata={"request_id": request_id, "trace_url": langfuse_trace_url},
+            )
 
-        logger.info("🎉 PDF processing completed successfully!")
+        finalize_request_timing(stage_timings, request_start)
+        diagnostics = build_diagnostics(
+            request_id,
+            stage_timings,
+            filename=filename,
+            pdf_id=collection_name,
+            chunk_count=len(chunks),
+            page_count=processing_stats["page_count"],
+        )
+
+        log_event(
+            logger.info,
+            "request_completed",
+            request_id,
+            route="/upload",
+            status="completed",
+            duration_ms=stage_timings["total"],
+            filename=filename,
+            pdf_id=collection_name,
+            chunk_count=len(chunks),
+        )
+
         return {
+            "request_id": request_id,
             "pdf_id": collection_name,
             "message": "PDF processed successfully",
             "stats": {
                 "chunks": len(chunks),
-                "processing_time": processing_stats["process_time"],
+                "page_count": processing_stats["page_count"],
             },
+            "diagnostics": diagnostics,
+            "langfuse_trace_url": langfuse_trace_url,
         }
 
+    except HTTPException as exc:
+        finalize_request_timing(stage_timings, request_start)
+        log_event(
+            logger.error,
+            "request_failed",
+            request_id,
+            route="/upload",
+            filename=filename,
+            status="failed",
+            duration_ms=stage_timings["total"],
+            failure_category=classify_exception(exc),
+            error=extract_error_message(exc),
+        )
+        safe_langfuse_flush()
+        raise
+    except Exception as exc:
+        finalize_request_timing(stage_timings, request_start)
+        failure_category = classify_exception(exc)
+        log_event(
+            logger.error,
+            "request_failed",
+            request_id,
+            route="/upload",
+            filename=filename,
+            status="failed",
+            duration_ms=stage_timings["total"],
+            failure_category=failure_category,
+            error=str(exc),
+        )
+        raise HTTPException(
+            status_code=500,
+            detail=build_error_detail("Upload failed", request_id, failure_category),
+        )
+
     finally:
+        safe_langfuse_flush()
         if os.path.exists(temp_path):
-            logger.info("🧹 Cleaning up temporary file...")
+            log_event(
+                logger.info,
+                "temp_file_removed",
+                request_id,
+                route="/upload",
+                filename=filename,
+                status="completed",
+            )
             os.remove(temp_path)
 
 
 @app.post("/ask")
 async def ask_question(request: QuestionRequest):
-    logger.info(
-        f"❓ Received question. PDF ID: {request.pdf_id if request.pdf_id else 'None'}"
+    request_id = generate_request_id("ask")
+    request_start = time.perf_counter()
+    stage_timings: Dict[str, float] = {}
+
+    log_event(
+        logger.info,
+        "request_started",
+        request_id,
+        route="/ask",
+        pdf_id=request.pdf_id,
+        question_chars=len(request.question),
+        status="started",
     )
 
-    # If no PDF is selected, directly query the LLM without context
-    if not request.pdf_id:
-        logger.info("📝 No PDF selected, proceeding with direct LLM query")
+    if not request.question.strip():
+        error = HTTPException(
+            status_code=400,
+            detail=build_error_detail(
+                "Question is required", request_id, FAILURE_INVALID_INPUT
+            ),
+        )
+        finalize_request_timing(stage_timings, request_start)
+        log_event(
+            logger.error,
+            "request_failed",
+            request_id,
+            route="/ask",
+            pdf_id=request.pdf_id,
+            status="failed",
+            duration_ms=stage_timings["total"],
+            failure_category=FAILURE_INVALID_INPUT,
+            error="Question is required",
+        )
+        raise error
+    async def generate_stream():
+        langfuse_trace_url: Optional[str] = None
+        request_failure_category = None
 
-        async def generate_stream():
+        with optional_langfuse_observation(
+            name="ask-question",
+            as_type="chain",
+            input={"question": request.question, "pdf_id": request.pdf_id},
+            metadata={"request_id": request_id, "top_k": RETRIEVAL_LIMIT},
+        ) as ask_observation:
+            langfuse_trace_url = get_langfuse_trace_url()
+
             try:
-                # Send empty metadata since there's no context
+                if not request.pdf_id:
+                    with track_stage(
+                        stage_timings,
+                        request_id,
+                        "prompt_assembly",
+                        pdf_id=None,
+                        source_count=0,
+                    ):
+                        context = ""
+                        sources: List[Dict[str, Any]] = []
+                        formatted_prompt = build_formatted_prompt(request.question, context)
+                        token_usage = build_token_usage(
+                            request.question, context, formatted_prompt
+                        )
+
+                    yield json.dumps(
+                        {
+                            "type": "metadata",
+                            "context": context,
+                            "sources": sources,
+                            "request_id": request_id,
+                            "diagnostics": build_diagnostics(
+                                request_id,
+                                stage_timings,
+                                pdf_id=None,
+                                source_count=0,
+                                token_usage=token_usage,
+                            ),
+                            "failure_category": None,
+                            "langfuse_trace_url": langfuse_trace_url,
+                        }
+                    ) + "\n"
+
+                    answer_parts: List[str] = []
+                    with optional_langfuse_observation(
+                        name="generate-answer",
+                        as_type="generation",
+                        model=LLM_MODEL,
+                        input={"question": request.question, "context": context},
+                        metadata={"request_id": request_id},
+                        model_parameters={"temperature": 0.3, "max_tokens": 1024},
+                    ) as generation_observation:
+                        async for chunk in query_llm(
+                            request.question, context, request_id, stage_timings
+                        ):
+                            answer_parts.append(chunk)
+                            yield json.dumps({"type": "chunk", "content": chunk}) + "\n"
+
+                        output_text = "".join(answer_parts).strip()
+                        final_token_usage = update_output_token_usage(token_usage, output_text)
+                        safe_langfuse_update(
+                            generation_observation,
+                            output=output_text,
+                            usage_details=build_langfuse_usage_details(final_token_usage),
+                            metadata={
+                                "request_id": request_id,
+                                "question_tokens": token_usage["question_tokens"],
+                                "context_tokens": token_usage["context_tokens"],
+                            },
+                        )
+
+                    finalize_request_timing(stage_timings, request_start)
+                    final_diagnostics = build_diagnostics(
+                        request_id,
+                        stage_timings,
+                        pdf_id=None,
+                        source_count=0,
+                        token_usage=final_token_usage,
+                        langfuse_trace_url=langfuse_trace_url,
+                    )
+                    safe_langfuse_update(
+                        ask_observation,
+                        output={"answer": output_text, "source_count": 0},
+                        status_message="completed",
+                        metadata={"request_id": request_id, "trace_url": langfuse_trace_url},
+                    )
+                    log_event(
+                        logger.info,
+                        "request_completed",
+                        request_id,
+                        route="/ask",
+                        pdf_id=None,
+                        status="completed",
+                        duration_ms=stage_timings["total"],
+                        source_count=0,
+                        output_tokens=final_token_usage["output_tokens"],
+                        total_estimated_tokens=final_token_usage["total_estimated_tokens"],
+                    )
+                    yield json.dumps(
+                        {
+                            "type": "complete",
+                            "request_id": request_id,
+                            "diagnostics": final_diagnostics,
+                            "failure_category": None,
+                            "langfuse_trace_url": langfuse_trace_url,
+                        }
+                    ) + "\n"
+                    return
+
+                with track_stage(
+                    stage_timings,
+                    request_id,
+                    "embedding",
+                    pdf_id=request.pdf_id,
+                    embedding_scope="question",
+                ):
+                    with optional_langfuse_observation(
+                        name="embed-question",
+                        as_type="embedding",
+                        input={"question": request.question},
+                        metadata={"request_id": request_id, "pdf_id": request.pdf_id},
+                    ) as embedding_observation:
+                        question_embedding = get_embedding(request.question, request_id)
+                        safe_langfuse_update(
+                            embedding_observation,
+                            output={"vector_size": len(question_embedding)},
+                        )
+
+                with track_stage(
+                    stage_timings,
+                    request_id,
+                    "retrieval",
+                    pdf_id=request.pdf_id,
+                    top_k=RETRIEVAL_LIMIT,
+                ):
+                    with optional_langfuse_observation(
+                        name="retrieve-context",
+                        as_type="retriever",
+                        input={
+                            "question": request.question,
+                            "pdf_id": request.pdf_id,
+                            "top_k": RETRIEVAL_LIMIT,
+                        },
+                        metadata={"request_id": request_id},
+                    ) as retrieval_observation:
+                        results = qdrant_client.search(
+                            collection_name=request.pdf_id,
+                            query_vector=question_embedding,
+                            limit=RETRIEVAL_LIMIT,
+                        )
+                        if not results:
+                            request_failure_category = FAILURE_RETRIEVAL_MISS
+                            log_event(
+                                logger.warning,
+                                "retrieval_empty",
+                                request_id,
+                                route="/ask",
+                                pdf_id=request.pdf_id,
+                                stage="retrieval",
+                                status="degraded",
+                                top_k=RETRIEVAL_LIMIT,
+                                failure_category=request_failure_category,
+                            )
+
+                        sources = build_source_payloads(request.question, results)
+                        safe_langfuse_update(
+                            retrieval_observation,
+                            output={"results": sources, "result_count": len(sources)},
+                            status_message=request_failure_category or "completed",
+                        )
+
+                with track_stage(
+                    stage_timings,
+                    request_id,
+                    "prompt_assembly",
+                    pdf_id=request.pdf_id,
+                    source_count=len(results),
+                ):
+                    context_parts: List[str] = []
+                    for result in results:
+                        chunk_text, _ = normalize_payload(result.payload)
+                        context_parts.append(chunk_text)
+
+                    context = "\n\n".join(context_parts)
+                    formatted_prompt = build_formatted_prompt(request.question, context)
+                    token_usage = build_token_usage(
+                        request.question, context, formatted_prompt
+                    )
+
                 yield json.dumps(
-                    {"type": "metadata", "context": "", "sources": []}
+                    {
+                        "type": "metadata",
+                        "context": context,
+                        "sources": sources,
+                        "request_id": request_id,
+                        "diagnostics": build_diagnostics(
+                            request_id,
+                            stage_timings,
+                            pdf_id=request.pdf_id,
+                            source_count=len(sources),
+                            top_k=RETRIEVAL_LIMIT,
+                            token_usage=token_usage,
+                        ),
+                        "failure_category": request_failure_category,
+                        "langfuse_trace_url": langfuse_trace_url,
+                    }
                 ) + "\n"
 
-                # Stream the answer chunks
-                async for chunk in query_llm(request.question, ""):
-                    yield json.dumps({"type": "chunk", "content": chunk}) + "\n"
+                answer_parts = []
+                with optional_langfuse_observation(
+                    name="generate-answer",
+                    as_type="generation",
+                    model=LLM_MODEL,
+                    input={"question": request.question, "context": context},
+                    metadata={
+                        "request_id": request_id,
+                        "pdf_id": request.pdf_id,
+                        "source_chunk_ids": [source.get("chunk_id") for source in sources],
+                    },
+                    model_parameters={"temperature": 0.3, "max_tokens": 1024},
+                ) as generation_observation:
+                    async for chunk in query_llm(
+                        request.question, context, request_id, stage_timings
+                    ):
+                        answer_parts.append(chunk)
+                        yield json.dumps({"type": "chunk", "content": chunk}) + "\n"
 
-            except Exception as e:
-                logger.error(f"Error during streaming: {str(e)}")
-                yield json.dumps({"type": "error", "content": str(e)}) + "\n"
+                    output_text = "".join(answer_parts).strip()
+                    final_token_usage = update_output_token_usage(token_usage, output_text)
+                    safe_langfuse_update(
+                        generation_observation,
+                        output=output_text,
+                        usage_details=build_langfuse_usage_details(final_token_usage),
+                        metadata={
+                            "request_id": request_id,
+                            "pdf_id": request.pdf_id,
+                            "source_count": len(sources),
+                            "retrieval_failure_category": request_failure_category,
+                            "question_tokens": token_usage["question_tokens"],
+                            "context_tokens": token_usage["context_tokens"],
+                        },
+                    )
 
-        return StreamingResponse(generate_stream(), media_type="application/x-ndjson")
+                finalize_request_timing(stage_timings, request_start)
+                final_diagnostics = build_diagnostics(
+                    request_id,
+                    stage_timings,
+                    pdf_id=request.pdf_id,
+                    source_count=len(sources),
+                    top_k=RETRIEVAL_LIMIT,
+                    token_usage=final_token_usage,
+                    langfuse_trace_url=langfuse_trace_url,
+                )
+                safe_langfuse_update(
+                    ask_observation,
+                    output={
+                        "answer": output_text,
+                        "source_count": len(sources),
+                        "failure_category": request_failure_category,
+                    },
+                    status_message=request_failure_category or "completed",
+                    metadata={"request_id": request_id, "trace_url": langfuse_trace_url},
+                )
+                log_event(
+                    logger.info,
+                    "request_completed",
+                    request_id,
+                    route="/ask",
+                    pdf_id=request.pdf_id,
+                    status="completed",
+                    duration_ms=stage_timings["total"],
+                    source_count=len(sources),
+                    failure_category=request_failure_category,
+                    output_tokens=final_token_usage["output_tokens"],
+                    total_estimated_tokens=final_token_usage["total_estimated_tokens"],
+                )
+                yield json.dumps(
+                    {
+                        "type": "complete",
+                        "request_id": request_id,
+                        "diagnostics": final_diagnostics,
+                        "failure_category": request_failure_category,
+                        "langfuse_trace_url": langfuse_trace_url,
+                    }
+                ) + "\n"
 
-    # If PDF is selected, proceed with embedding search and context
-    logger.info("🔍 Getting question embedding...")
-    question_embedding = get_embedding(request.question)
+            except Exception as exc:
+                finalize_request_timing(stage_timings, request_start)
+                failure_category = classify_exception(exc)
+                safe_langfuse_update(
+                    ask_observation,
+                    output={"error": extract_error_message(exc)},
+                    status_message=failure_category,
+                    metadata={"request_id": request_id, "trace_url": langfuse_trace_url},
+                )
+                log_event(
+                    logger.error,
+                    "request_failed",
+                    request_id,
+                    route="/ask",
+                    pdf_id=request.pdf_id,
+                    status="failed",
+                    duration_ms=stage_timings["total"],
+                    failure_category=failure_category,
+                    error=extract_error_message(exc),
+                )
+                yield json.dumps(
+                    build_stream_error_payload(exc, request_id, langfuse_trace_url)
+                ) + "\n"
 
-    logger.info("🔎 Searching for relevant chunks...")
-    results = qdrant_client.search(
-        collection_name=request.pdf_id, query_vector=question_embedding, limit=2
-    )
-    logger.info(f"📑 Found {len(results)} relevant chunks")
-
-    context = "\n\n".join([result.payload["text"] for result in results])
-    sources = [
-        {"chunk_id": result.payload["metadata"]["chunk_id"]} for result in results
-    ]
-
-    async def generate_stream():
-        try:
-            yield json.dumps(
-                {"type": "metadata", "context": context, "sources": sources}
-            ) + "\n"
-
-            async for chunk in query_llm(request.question, context):
-                yield json.dumps({"type": "chunk", "content": chunk}) + "\n"
-
-        except Exception as e:
-            logger.error(f"Error during streaming: {str(e)}")
-            yield json.dumps({"type": "error", "content": str(e)}) + "\n"
+            finally:
+                safe_langfuse_flush()
 
     return StreamingResponse(generate_stream(), media_type="application/x-ndjson")
 
@@ -382,11 +1417,12 @@ async def get_chunk(pdf_id: str, chunk_id: int):
             raise HTTPException(status_code=404, detail=f"Chunk {chunk_id} not found")
 
         chunk = results[0]
+        chunk_text, chunk_metadata = normalize_payload(chunk.payload)
 
         return ChunkResponse(
             chunk_id=chunk_id,
-            text=chunk.payload["text"],
-            metadata=chunk.payload["metadata"],
+            text=chunk_text,
+            metadata=chunk_metadata,
         )
 
     except Exception as e:

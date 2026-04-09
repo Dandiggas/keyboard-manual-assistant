@@ -1,5 +1,8 @@
-# Personal learning notes
+# Personal notes (not for repo)
 LEARNING_LOG.md
+PRODUCTION_ROADMAP.md
+VIDEO_CHECKLIST.md
+keyboard_manual_assistant_mvp.md
 
 # Python
 __pycache__/
@@ -10,5 +13,15 @@ __pycache__/
 # Downloaded models (large binary files)
 models/
 
-# Environment
+# Environment / secrets
 .env
+
+# PDF manuals (copyrighted)
+pdf/
+
+# OS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
