@@ -4,15 +4,25 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Keyboard Manual Assistant</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
         tailwind.config = {
             theme: {
                 extend: {
                     colors: {
-                        surface: { 50: '#f8fafc', 100: '#f1f5f9', 200: '#e2e8f0', 700: '#334155', 800: '#1e293b', 900: '#0f172a', 950: '#020617' },
-                        accent: { DEFAULT: '#6366f1', light: '#818cf8', dark: '#4f46e5' },
-                    }
+                        paper: '#16130f',
+                        surface: { DEFAULT: '#1d1915', raised: '#242019', edge: 'rgba(236,231,225,0.09)' },
+                        ink: { DEFAULT: '#ece7e1', mute: '#a89f93', faint: '#6f675d' },
+                        accent: { DEFAULT: '#fbbf24', dim: 'rgba(251,191,36,0.12)', edge: 'rgba(251,191,36,0.35)' },
+                    },
+                    fontFamily: {
+                        sans: ['Geist', 'system-ui', 'sans-serif'],
+                        mono: ['"Geist Mono"', 'ui-monospace', 'monospace'],
+                    },
+                    borderRadius: { sm: '4px', DEFAULT: '6px', md: '6px', lg: '8px' },
                 }
             }
         }
@@ -24,27 +34,28 @@
         .typing-dot:nth-child(3) { animation-delay: 0.4s; }
         .scrollbar-thin::-webkit-scrollbar { width: 6px; }
         .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
-        .scrollbar-thin::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
-        .drop-active { border-color: #6366f1 !important; background: rgba(99, 102, 241, 0.05) !important; }
+        .scrollbar-thin::-webkit-scrollbar-thumb { background: #3a332a; border-radius: 3px; }
+        .drop-active { border-color: #fbbf24 !important; background: rgba(251, 191, 36, 0.06) !important; }
+        .eyebrow { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; }
+        @keyframes rise-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .rise-in { animation: rise-in 0.5s cubic-bezier(0.16, 1, 0.3, 1) both; }
+        @media (prefers-reduced-motion: reduce) { .rise-in { animation: none; } }
     </style>
 </head>
-<body class="h-full bg-surface-950 text-slate-200 flex flex-col">
+<body class="h-full bg-paper text-ink font-sans flex flex-col">
 
     <!-- Header -->
-    <header class="border-b border-surface-800 bg-surface-900/80 backdrop-blur-sm sticky top-0 z-10">
+    <header class="border-b border-surface-edge bg-paper/90 backdrop-blur-sm sticky top-0 z-10">
         <div class="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
-            <div class="flex items-center gap-3">
-                <div class="w-9 h-9 rounded-lg bg-accent flex items-center justify-center text-white font-bold text-sm">KB</div>
-                <div>
-                    <h1 class="text-base font-semibold text-white leading-tight">Keyboard Manual Assistant</h1>
-                    <p class="text-xs text-slate-400">Upload a manual, ask anything</p>
-                </div>
+            <div>
+                <p class="eyebrow text-accent mb-0.5">Grounded manual QA</p>
+                <h1 class="text-base font-medium text-ink leading-tight">Keyboard Manual Assistant</h1>
             </div>
             <div class="flex items-center gap-3">
-                <select id="pdfSelect" class="bg-surface-800 border border-surface-700 text-sm text-slate-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent cursor-pointer">
+                <select id="pdfSelect" class="bg-surface border border-surface-edge text-sm text-ink-mute rounded px-3 py-2 focus:outline-none focus:ring-1 focus:ring-accent-edge focus:border-accent-edge cursor-pointer max-w-[280px]">
                     <option value="">No manual loaded</option>
                 </select>
-                <button onclick="showUploadModal()" class="bg-accent hover:bg-accent-dark text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors flex items-center gap-2">
+                <button onclick="showUploadModal()" class="bg-accent hover:brightness-105 text-paper text-sm font-medium px-4 py-2 rounded transition-all flex items-center gap-2">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
                     Upload
                 </button>
@@ -57,75 +68,76 @@
         <div id="chatContainer" class="flex-1 overflow-y-auto px-4 py-6 space-y-4 scrollbar-thin">
 
             <!-- Welcome message -->
-            <div id="welcomeMessage" class="flex flex-col items-center justify-center h-full text-center py-20">
-                <div class="w-16 h-16 rounded-2xl bg-surface-800 border border-surface-700 flex items-center justify-center mb-5">
-                    <svg class="w-8 h-8 text-accent-light" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
-                </div>
-                <h2 class="text-lg font-semibold text-white mb-2">Welcome to Keyboard Manual Assistant</h2>
-                <p class="text-slate-400 text-sm max-w-md mb-6">Upload your keyboard manual PDF and ask questions about shortcuts, key mappings, configuration, and more.</p>
-                <div class="flex flex-wrap justify-center gap-2">
-                    <button onclick="fillQuestion('How do I remap keys?')" class="text-xs bg-surface-800 hover:bg-surface-700 border border-surface-700 text-slate-300 px-3 py-1.5 rounded-full transition-colors">How do I remap keys?</button>
-                    <button onclick="fillQuestion('What are the default shortcuts?')" class="text-xs bg-surface-800 hover:bg-surface-700 border border-surface-700 text-slate-300 px-3 py-1.5 rounded-full transition-colors">What are the default shortcuts?</button>
-                    <button onclick="fillQuestion('How do I connect via Bluetooth?')" class="text-xs bg-surface-800 hover:bg-surface-700 border border-surface-700 text-slate-300 px-3 py-1.5 rounded-full transition-colors">How do I connect via Bluetooth?</button>
+            <div id="welcomeMessage" class="flex flex-col items-start justify-center h-full max-w-xl mx-auto py-20 rise-in">
+                <p class="eyebrow text-accent mb-3">Ask the manual</p>
+                <h2 class="text-2xl font-medium text-ink mb-3 leading-snug">Answers come from the retrieved excerpts. Nothing else.</h2>
+                <p class="text-ink-mute text-[15px] mb-8">Pick a manual, ask a question, inspect the evidence under every answer.</p>
+                <div class="flex flex-wrap gap-2">
+                    <button onclick="fillQuestion('How do I split the keyboard?')" class="text-[13px] font-mono bg-surface hover:border-accent-edge border border-surface-edge text-ink-mute hover:text-ink px-3 py-1.5 rounded transition-colors">How do I split the keyboard?</button>
+                    <button onclick="fillQuestion('How do I transpose the keyboard?')" class="text-[13px] font-mono bg-surface hover:border-accent-edge border border-surface-edge text-ink-mute hover:text-ink px-3 py-1.5 rounded transition-colors">How do I transpose the keyboard?</button>
+                    <button onclick="fillQuestion('Should I put compression on my master bus?')" class="text-[13px] font-mono bg-surface hover:border-accent-edge border border-surface-edge text-ink-mute hover:text-ink px-3 py-1.5 rounded transition-colors">Off-manual question (watch it refuse)</button>
                 </div>
             </div>
 
             <!-- Typing indicator -->
             <div id="typingIndicator" class="hidden flex items-start gap-3">
-                <div class="w-7 h-7 rounded-lg bg-surface-800 border border-surface-700 flex items-center justify-center flex-shrink-0">
-                    <span class="text-xs font-bold text-accent-light">KB</span>
+                <div class="w-7 h-7 rounded bg-surface border border-surface-edge flex items-center justify-center flex-shrink-0">
+                    <span class="font-mono text-[10px] font-medium text-accent">KM</span>
                 </div>
-                <div class="bg-surface-800 border border-surface-700 rounded-2xl rounded-tl-md px-4 py-3">
+                <div class="bg-surface border border-surface-edge rounded px-4 py-3">
                     <div class="flex gap-1.5">
-                        <div class="typing-dot w-2 h-2 bg-slate-400 rounded-full"></div>
-                        <div class="typing-dot w-2 h-2 bg-slate-400 rounded-full"></div>
-                        <div class="typing-dot w-2 h-2 bg-slate-400 rounded-full"></div>
+                        <div class="typing-dot w-2 h-2 bg-accent rounded-full"></div>
+                        <div class="typing-dot w-2 h-2 bg-accent rounded-full"></div>
+                        <div class="typing-dot w-2 h-2 bg-accent rounded-full"></div>
                     </div>
                 </div>
             </div>
         </div>
 
         <!-- Input Area -->
-        <div class="border-t border-surface-800 bg-surface-900/60 backdrop-blur-sm px-4 py-4">
+        <div class="border-t border-surface-edge bg-paper/90 backdrop-blur-sm px-4 py-4">
             <div class="flex gap-3 items-end">
                 <input
                     type="text"
                     id="userInput"
-                    placeholder="Ask about your keyboard manual..."
-                    class="flex-1 bg-surface-800 border border-surface-700 text-white placeholder-slate-500 text-sm rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent transition-colors"
+                    placeholder="Ask the manual..."
+                    class="flex-1 bg-surface border border-surface-edge text-ink placeholder-ink-faint text-[15px] rounded px-4 py-3 focus:outline-none focus:ring-1 focus:ring-accent-edge focus:border-accent-edge transition-colors"
                 >
-                <button onclick="sendMessage()" id="sendButton" class="bg-accent hover:bg-accent-dark disabled:bg-surface-700 disabled:text-slate-500 text-white p-3 rounded-xl transition-colors flex-shrink-0">
+                <button onclick="sendMessage()" id="sendButton" class="bg-accent hover:brightness-105 disabled:bg-surface disabled:text-ink-faint text-paper p-3 rounded transition-all flex-shrink-0">
                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M12 5l7 7-7 7"/></svg>
                 </button>
             </div>
-            <p class="text-xs text-slate-500 mt-2 text-center">Answers are based only on your uploaded manual. <span id="activeManual" class="text-accent-light"></span></p>
+            <p class="text-xs text-ink-faint mt-2 text-center font-mono">Answers cite the uploaded manual only. <span id="activeManual" class="text-accent"></span></p>
         </div>
     </main>
 
     <!-- Upload Modal -->
     <div id="uploadModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-        <div class="bg-surface-900 border border-surface-700 rounded-2xl w-full max-w-md mx-4 overflow-hidden shadow-2xl">
+        <div class="bg-surface border border-surface-edge rounded-lg w-full max-w-md mx-4 overflow-hidden shadow-2xl">
             <div class="flex items-center justify-between px-6 pt-5 pb-0">
-                <h2 class="text-lg font-semibold text-white">Upload Manual</h2>
-                <button onclick="closeUploadModal()" class="text-slate-400 hover:text-white transition-colors p-1">
+                <div>
+                    <p class="eyebrow text-accent mb-0.5">Add to library</p>
+                    <h2 class="text-lg font-medium text-ink">Upload Manual</h2>
+                </div>
+                <button onclick="closeUploadModal()" class="text-ink-mute hover:text-ink transition-colors p-1">
                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
                 </button>
             </div>
             <div class="p-6">
-                <div id="dropZone" class="border-2 border-dashed border-surface-700 rounded-xl p-8 text-center transition-colors cursor-pointer" onclick="document.getElementById('fileInput').click()">
+                <div id="dropZone" class="border border-dashed border-surface-edge rounded p-8 text-center transition-colors cursor-pointer" onclick="document.getElementById('fileInput').click()">
                     <input type="file" id="fileInput" accept=".pdf" class="hidden">
                     <div id="dropContent">
-                        <svg class="w-10 h-10 text-slate-500 mx-auto mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/></svg>
-                        <p class="text-sm text-slate-300 font-medium mb-1">Drop your PDF here</p>
-                        <p class="text-xs text-slate-500">or click to browse</p>
+                        <svg class="w-10 h-10 text-ink-faint mx-auto mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/></svg>
+                        <p class="text-sm text-ink font-medium mb-1">Drop your PDF here</p>
+                        <p class="text-xs text-ink-faint">or click to browse</p>
                     </div>
                     <div id="uploadProgress" class="hidden">
-                        <div class="w-10 h-10 border-3 border-surface-700 border-t-accent rounded-full animate-spin mx-auto mb-3"></div>
-                        <p class="text-sm text-slate-300">Processing manual...</p>
-                        <p class="text-xs text-slate-500 mt-1">This may take a moment</p>
+                        <div class="w-10 h-10 border-2 border-surface-edge border-t-accent rounded-full animate-spin mx-auto mb-3"></div>
+                        <p class="text-sm text-ink">Processing manual&hellip;</p>
+                        <p class="text-xs text-ink-faint mt-1">Parsing, chunking, embedding, indexing</p>
                     </div>
                 </div>
-                <div id="uploadStatus" class="hidden mt-3 text-sm px-4 py-2.5 rounded-lg"></div>
+                <div id="uploadStatus" class="hidden mt-3 text-sm px-4 py-2.5 rounded"></div>
             </div>
         </div>
     </div>
@@ -159,16 +171,16 @@
                         href="${escapeHtml(traceUrl)}"
                         target="_blank"
                         rel="noopener noreferrer"
-                        class="inline-flex items-center gap-1 rounded-full border border-surface-700 bg-surface-900/80 px-2.5 py-1 text-xs text-sky-300 hover:border-sky-400/60 hover:text-sky-200"
+                        class="inline-flex items-center gap-1 rounded border border-surface-edge px-2.5 py-1 font-mono text-[11px] text-ink-mute hover:border-accent-edge hover:text-accent transition-colors"
                     >
-                        View trace in Langfuse
+                        View trace in Langfuse &nearr;
                     </a>
                 `);
             }
 
             if (requestId) {
                 parts.push(`
-                    <span class="rounded-full border border-surface-700 bg-surface-900/80 px-2.5 py-1 font-mono text-[11px] text-slate-400">
+                    <span class="rounded border border-surface-edge px-2.5 py-1 font-mono text-[11px] text-ink-faint">
                         ${escapeHtml(requestId)}
                     </span>
                 `);
@@ -176,7 +188,7 @@
 
             if (failureCategory) {
                 parts.push(`
-                    <span class="rounded-full border border-amber-500/20 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300">
+                    <span class="rounded border border-accent-edge bg-accent-dim px-2.5 py-1 font-mono text-[11px] text-accent">
                         ${escapeHtml(failureCategory)}
                     </span>
                 `);
@@ -187,7 +199,7 @@
             }
 
             return `
-                <div class="assistant-meta mt-3 flex flex-wrap items-center gap-2 border-t border-surface-700 pt-3">
+                <div class="assistant-meta mt-3 flex flex-wrap items-center gap-2 border-t border-surface-edge pt-3">
                     ${parts.join('')}
                 </div>
             `;
@@ -236,18 +248,20 @@
                 const wrapper = document.createElement('div');
                 wrapper.className = `flex items-start gap-3 ${isUser ? 'justify-end' : ''}`;
 
+                wrapper.classList.add('rise-in');
+
                 if (!isUser) {
                     const avatar = document.createElement('div');
-                    avatar.className = 'w-7 h-7 rounded-lg bg-surface-800 border border-surface-700 flex items-center justify-center flex-shrink-0';
-                    avatar.innerHTML = '<span class="text-xs font-bold text-accent-light">KB</span>';
+                    avatar.className = 'w-7 h-7 rounded bg-surface border border-surface-edge flex items-center justify-center flex-shrink-0';
+                    avatar.innerHTML = '<span class="font-mono text-[10px] font-medium text-accent">KM</span>';
                     wrapper.appendChild(avatar);
                 }
 
                 const bubble = document.createElement('div');
                 if (isUser) {
-                    bubble.className = 'bg-accent text-white rounded-2xl rounded-tr-md px-4 py-2.5 max-w-[75%] text-sm';
+                    bubble.className = 'bg-accent-dim border border-accent-edge text-ink rounded px-4 py-2.5 max-w-[75%] text-[15px]';
                 } else {
-                    bubble.className = 'bg-surface-800 border border-surface-700 text-slate-200 rounded-2xl rounded-tl-md px-4 py-2.5 max-w-[75%] text-sm';
+                    bubble.className = 'bg-surface border border-surface-edge text-ink rounded px-4 py-2.5 max-w-[75%] text-[15px]';
                 }
 
                 const contentDiv = document.createElement('div');
