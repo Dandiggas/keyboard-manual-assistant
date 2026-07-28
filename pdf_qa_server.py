@@ -2,7 +2,8 @@ import json
 from contextlib import contextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+import anyio.to_thread
+from pydantic import BaseModel
 from typing import Any, Dict, Iterator, List, NoReturn, Optional, Tuple
 import requests
 import os
@@ -53,9 +54,17 @@ qdrant_client = QdrantClient(
     port=int(os.getenv("QDRANT_PORT", "6333")),
 )
 EMBEDDINGS_SERVICE_URL = os.getenv("EMBEDDINGS_SERVICE_URL", "http://localhost:8080")
-LOCALAI_URL = os.getenv("LOCALAI_URL", "http://localhost:808/v1")
+LOCALAI_URL = os.getenv("LOCALAI_URL", "http://localhost:8081/v1")
 LLM_MODEL = "llama-3.1-8b-instruct"
 RETRIEVAL_LIMIT = 2
+# Cosine similarity floor for retrieved chunks. Below it, the request refuses
+# deterministically instead of trusting the LLM to notice weak evidence.
+# Set to 0 to disable (pre-guardrail behavior, useful for before/after evals).
+MIN_RETRIEVAL_SCORE = float(os.getenv("MIN_RETRIEVAL_SCORE", "0.35"))
+LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "180"))
+REFUSAL_MESSAGE = (
+    "I couldn't find that in the manual. Try rephrasing or ask about a specific feature."
+)
 TOKEN_ENCODING_NAME = "cl100k_base"
 LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY")
 LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY")
@@ -109,6 +118,33 @@ langfuse_client = init_langfuse_client()
 
 def generate_request_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+def safe_temp_path(filename: str) -> str:
+    """Client filenames are untrusted: strip any path components so
+    '../../etc/foo.pdf' cannot escape /tmp, and prefix a UUID so concurrent
+    uploads of the same name never collide."""
+    base = os.path.basename(filename.replace("\\", "/")) or "upload.pdf"
+    return f"/tmp/{uuid.uuid4().hex[:12]}_{base}"
+
+
+def partition_results_by_score(
+    results: List[Any], min_score: float
+) -> Tuple[List[Any], List[Any]]:
+    """Split retrieval results into (kept, rejected) around the similarity floor.
+    Results without a score are kept (fail open) so a Qdrant version that omits
+    scores never silently refuses everything."""
+    if min_score <= 0:  # guardrail disabled: keep everything, incl. negative cosines
+        return list(results), []
+    kept: List[Any] = []
+    rejected: List[Any] = []
+    for result in results:
+        score = getattr(result, "score", None)
+        if score is not None and float(score) < min_score:
+            rejected.append(result)
+        else:
+            kept.append(result)
+    return kept, rejected
 
 
 def log_event(log_method, event: str, request_id: str, **fields: Any) -> None:
@@ -473,7 +509,6 @@ def build_langfuse_usage_details(token_usage: Dict[str, int]) -> Dict[str, int]:
 class QuestionRequest(BaseModel):
     question: str
     pdf_id: Optional[str] = None
-    chat_history: List[Dict[str, str]] = Field(default_factory=list)
 
 
 def format_llama_prompt(system_content: str, user_content: str) -> str:
@@ -671,7 +706,8 @@ async def query_llm(
         prompt_chars=len(prompt),
         context_chars=len(context),
     ):
-        async with aiohttp.ClientSession() as session:
+        timeout = aiohttp.ClientTimeout(total=LLM_TIMEOUT_SECONDS)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(
                 f"{LOCALAI_URL}/completions", json=data
             ) as response:
@@ -718,7 +754,10 @@ async def query_llm(
 
 
 @app.post("/upload")
-async def upload_pdf(file: UploadFile = File(...)):
+def upload_pdf(file: UploadFile = File(...)):
+    # Sync handler on purpose: FastAPI runs it in the threadpool, so the
+    # blocking work below (PyPDF2, requests to the embedder, sync Qdrant
+    # client) cannot stall the event loop for concurrent requests.
     request_id = generate_request_id("upload")
     request_start = time.perf_counter()
     stage_timings: Dict[str, float] = {}
@@ -755,7 +794,7 @@ async def upload_pdf(file: UploadFile = File(...)):
         )
         raise error
 
-    temp_path = f"/tmp/{filename}"
+    temp_path = safe_temp_path(filename)
     try:
         with optional_langfuse_observation(
             name="upload-pdf",
@@ -767,7 +806,7 @@ async def upload_pdf(file: UploadFile = File(...)):
 
             with track_stage(stage_timings, request_id, "save_upload", filename=filename):
                 with open(temp_path, "wb") as temp_file:
-                    content = await file.read()
+                    content = file.file.read()
                     temp_file.write(content)
 
             with track_stage(stage_timings, request_id, "pdf_parse", filename=filename):
@@ -1166,7 +1205,9 @@ async def ask_question(request: QuestionRequest):
                         input={"question": request.question},
                         metadata={"request_id": request_id, "pdf_id": request.pdf_id},
                     ) as embedding_observation:
-                        question_embedding = get_embedding(request.question, request_id)
+                        question_embedding = await anyio.to_thread.run_sync(
+                            get_embedding, request.question, request_id
+                        )
                         safe_langfuse_update(
                             embedding_observation,
                             output={"vector_size": len(question_embedding)},
@@ -1189,31 +1230,110 @@ async def ask_question(request: QuestionRequest):
                         },
                         metadata={"request_id": request_id},
                     ) as retrieval_observation:
-                        results = qdrant_client.search(
-                            collection_name=request.pdf_id,
-                            query_vector=question_embedding,
-                            limit=RETRIEVAL_LIMIT,
+                        raw_results = await anyio.to_thread.run_sync(
+                            lambda: qdrant_client.search(
+                                collection_name=request.pdf_id,
+                                query_vector=question_embedding,
+                                limit=RETRIEVAL_LIMIT,
+                            )
+                        )
+                        results, rejected_results = partition_results_by_score(
+                            raw_results, MIN_RETRIEVAL_SCORE
                         )
                         if not results:
                             request_failure_category = FAILURE_RETRIEVAL_MISS
                             log_event(
                                 logger.warning,
-                                "retrieval_empty",
+                                "retrieval_empty" if not raw_results else "retrieval_below_threshold",
                                 request_id,
                                 route="/ask",
                                 pdf_id=request.pdf_id,
                                 stage="retrieval",
                                 status="degraded",
                                 top_k=RETRIEVAL_LIMIT,
+                                min_score=MIN_RETRIEVAL_SCORE,
+                                rejected_count=len(rejected_results),
                                 failure_category=request_failure_category,
                             )
 
                         sources = build_source_payloads(request.question, results)
+                        rejected_sources = build_source_payloads(
+                            request.question, rejected_results
+                        )
+                        for rejected_source in rejected_sources:
+                            rejected_source["below_threshold"] = True
                         safe_langfuse_update(
                             retrieval_observation,
-                            output={"results": sources, "result_count": len(sources)},
+                            output={
+                                "results": sources,
+                                "result_count": len(sources),
+                                "rejected_below_threshold": rejected_sources,
+                                "min_score": MIN_RETRIEVAL_SCORE,
+                            },
                             status_message=request_failure_category or "completed",
                         )
+
+                if request_failure_category == FAILURE_RETRIEVAL_MISS and MIN_RETRIEVAL_SCORE > 0:
+                    # Deterministic refusal: no chunk cleared the similarity floor,
+                    # so we never ask the LLM to "notice" weak evidence — we refuse
+                    # ourselves and surface the rejected candidates for inspection.
+                    finalize_request_timing(stage_timings, request_start)
+                    refusal_diagnostics = build_diagnostics(
+                        request_id,
+                        stage_timings,
+                        pdf_id=request.pdf_id,
+                        source_count=0,
+                        top_k=RETRIEVAL_LIMIT,
+                        min_retrieval_score=MIN_RETRIEVAL_SCORE,
+                        rejected_count=len(rejected_sources),
+                        langfuse_trace_url=langfuse_trace_url,
+                    )
+                    yield json.dumps(
+                        {
+                            "type": "metadata",
+                            "context": "",
+                            "sources": [],
+                            "rejected_sources": rejected_sources,
+                            "request_id": request_id,
+                            "diagnostics": refusal_diagnostics,
+                            "failure_category": request_failure_category,
+                            "langfuse_trace_url": langfuse_trace_url,
+                        }
+                    ) + "\n"
+                    yield json.dumps({"type": "chunk", "content": REFUSAL_MESSAGE}) + "\n"
+                    safe_langfuse_update(
+                        ask_observation,
+                        output={
+                            "answer": REFUSAL_MESSAGE,
+                            "source_count": 0,
+                            "deterministic_refusal": True,
+                            "failure_category": request_failure_category,
+                        },
+                        status_message=request_failure_category,
+                        metadata={"request_id": request_id, "trace_url": langfuse_trace_url},
+                    )
+                    log_event(
+                        logger.info,
+                        "request_completed",
+                        request_id,
+                        route="/ask",
+                        pdf_id=request.pdf_id,
+                        status="completed",
+                        duration_ms=stage_timings["total"],
+                        source_count=0,
+                        failure_category=request_failure_category,
+                        deterministic_refusal=True,
+                    )
+                    yield json.dumps(
+                        {
+                            "type": "complete",
+                            "request_id": request_id,
+                            "diagnostics": refusal_diagnostics,
+                            "failure_category": request_failure_category,
+                            "langfuse_trace_url": langfuse_trace_url,
+                        }
+                    ) + "\n"
+                    return
 
                 with track_stage(
                     stage_timings,

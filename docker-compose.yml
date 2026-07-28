@@ -7,7 +7,9 @@ services:
       - 8.8.8.8
       - 8.8.4.4
     ports:
-      - 8080:8080
+      # host 8082: 8080 on the host is held by the WhatsApp bridge;
+      # containers reach this service internally as embeddings:8080 regardless
+      - 8082:8080
     volumes:
       - ./models:/models
     healthcheck:
@@ -72,6 +74,9 @@ services:
       - LANGFUSE_BASE_URL
       - LANGFUSE_TRACING_ENVIRONMENT=local
       - LANGFUSE_RELEASE=keyboard-manual-assistant
+      # Relevance floor for retrieval; set MIN_RETRIEVAL_SCORE=0 on the host
+      # to demo pre-guardrail behavior (see VIDEO_CHECKLIST before/after arc)
+      - MIN_RETRIEVAL_SCORE
     depends_on:
       embeddings:
         condition: service_healthy
