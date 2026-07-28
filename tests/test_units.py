@@ -50,6 +50,15 @@ def test_partition_fails_open_without_scores():
     assert len(kept) == 1 and not rejected, "scoreless results must not be silently refused"
 
 
+def test_sanitize_session_id():
+    assert server.sanitize_session_id("web_abc123") == "web_abc123"
+    assert server.sanitize_session_id("<script>alert(1)</script>") == "scriptalert1script"
+    assert server.sanitize_session_id("x" * 200) == "x" * 64, "must cap length at 64"
+    assert server.sanitize_session_id("") is None
+    assert server.sanitize_session_id(None) is None
+    assert server.sanitize_session_id("!!!") is None, "all-junk input must not become a session"
+
+
 def test_llm_timeout_configured():
     assert server.LLM_TIMEOUT_SECONDS > 0, "LLM timeout must exist so FAILURE_LLM_TIMEOUT is reachable"
 

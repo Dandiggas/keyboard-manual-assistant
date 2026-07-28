@@ -147,6 +147,17 @@
         const API_URL = 'http://localhost:9000';
         let currentPdfId = null;
 
+        // One id per browser session: Langfuse groups every request from this
+        // sitting (uploads + questions) into a single Session view.
+        const SESSION_ID = (() => {
+            let id = sessionStorage.getItem('kma_session_id');
+            if (!id) {
+                id = `web_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`;
+                sessionStorage.setItem('kma_session_id', id);
+            }
+            return id;
+        })();
+
         function escapeHtml(value) {
             return String(value ?? '')
                 .replaceAll('&', '&amp;')
@@ -512,6 +523,7 @@
         async function handleFileUpload(file) {
             const formData = new FormData();
             formData.append('file', file);
+            formData.append('session_id', SESSION_ID);
 
             document.getElementById('dropContent').classList.add('hidden');
             document.getElementById('uploadProgress').classList.remove('hidden');
@@ -604,7 +616,7 @@
             messageManager.reset();
 
             try {
-                const requestBody = { question: content };
+                const requestBody = { question: content, session_id: SESSION_ID };
                 if (currentPdfId) requestBody.pdf_id = currentPdfId;
 
                 const response = await fetch(`${API_URL}/ask`, {

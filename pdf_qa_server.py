@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.responses import StreamingResponse
 import anyio.to_thread
+from fastapi import Form
 from pydantic import BaseModel
 from typing import Any, Dict, Iterator, List, NoReturn, Optional, Tuple
 import requests
@@ -368,6 +369,32 @@ def get_langfuse_trace_url() -> Optional[str]:
         return None
 
 
+def sanitize_session_id(session_id: Optional[str]) -> Optional[str]:
+    """Session ids come from the client: keep them boring (charset + length cap)."""
+    if not session_id:
+        return None
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]", "", session_id)[:64]
+    return cleaned or None
+
+
+def safe_langfuse_set_session(session_id: Optional[str]) -> None:
+    """Stamp the current trace with a session id so Langfuse's Sessions view
+    groups a whole sitting (upload + every question) as one run.
+
+    Langfuse SDK v4 is OpenTelemetry-based: session is a span attribute
+    (langfuse.session.id) on the trace's root span, not a client method.
+    Call this INSIDE the root observation context."""
+    cleaned = sanitize_session_id(session_id)
+    if langfuse_client is None or not cleaned:
+        return
+    try:
+        from opentelemetry import trace as otel_trace
+
+        otel_trace.get_current_span().set_attribute("langfuse.session.id", cleaned)
+    except Exception as exc:
+        logger.warning("Langfuse session stamp failed: %s", exc)
+
+
 def safe_langfuse_flush() -> None:
     if langfuse_client is None:
         return
@@ -509,6 +536,7 @@ def build_langfuse_usage_details(token_usage: Dict[str, int]) -> Dict[str, int]:
 class QuestionRequest(BaseModel):
     question: str
     pdf_id: Optional[str] = None
+    session_id: Optional[str] = None
 
 
 def format_llama_prompt(system_content: str, user_content: str) -> str:
@@ -754,7 +782,7 @@ async def query_llm(
 
 
 @app.post("/upload")
-def upload_pdf(file: UploadFile = File(...)):
+def upload_pdf(file: UploadFile = File(...), session_id: Optional[str] = Form(None)):
     # Sync handler on purpose: FastAPI runs it in the threadpool, so the
     # blocking work below (PyPDF2, requests to the embedder, sync Qdrant
     # client) cannot stall the event loop for concurrent requests.
@@ -802,6 +830,7 @@ def upload_pdf(file: UploadFile = File(...)):
             input={"filename": filename},
             metadata={"request_id": request_id},
         ) as upload_observation:
+            safe_langfuse_set_session(session_id)
             langfuse_trace_url = get_langfuse_trace_url()
 
             with track_stage(stage_timings, request_id, "save_upload", filename=filename):
@@ -1090,6 +1119,7 @@ async def ask_question(request: QuestionRequest):
             input={"question": request.question, "pdf_id": request.pdf_id},
             metadata={"request_id": request_id, "top_k": RETRIEVAL_LIMIT},
         ) as ask_observation:
+            safe_langfuse_set_session(request.session_id)
             langfuse_trace_url = get_langfuse_trace_url()
 
             try:
