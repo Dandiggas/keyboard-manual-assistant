@@ -260,6 +260,14 @@
             document.getElementById('userInput').focus();
         }
 
+        function prettyPdfName(collectionId) {
+            // Collection ids look like "montage_en_om_b0.pdf_<uuid>"; show a human name.
+            return String(collectionId || '')
+                .replace(/\.pdf_[0-9a-f-]{36}$/i, '')
+                .replace(/[_-]+/g, ' ')
+                .trim();
+        }
+
         class MessageManager {
             constructor() {
                 this.currentMessageDiv = null;
@@ -416,10 +424,15 @@
                 const data = await response.json();
                 const select = document.getElementById('pdfSelect');
 
+                const nameCounts = {};
                 data.pdfs.forEach(pdf => {
+                    const pretty = prettyPdfName(pdf.name);
+                    nameCounts[pretty] = (nameCounts[pretty] || 0) + 1;
                     const option = document.createElement('option');
                     option.value = pdf.id;
-                    option.textContent = pdf.name;
+                    option.textContent = nameCounts[pretty] > 1
+                        ? `${pretty} (${nameCounts[pretty]})`
+                        : pretty;
                     select.appendChild(option);
                 });
             } catch (error) {
@@ -433,7 +446,7 @@
             const selectedText = e.target.options[e.target.selectedIndex].text;
             activeManual.textContent = currentPdfId ? `Active: ${selectedText}` : '';
             document.getElementById('userInput').placeholder =
-                currentPdfId ? `Ask about ${selectedText}...` : "Ask about your keyboard manual...";
+                currentPdfId ? `Ask ${selectedText}...` : "Ask the manual...";
         });
 
         // Upload modal
@@ -591,7 +604,7 @@
             messageManager.reset();
 
             try {
-                const requestBody = { question: content, chat_history: [] };
+                const requestBody = { question: content };
                 if (currentPdfId) requestBody.pdf_id = currentPdfId;
 
                 const response = await fetch(`${API_URL}/ask`, {
