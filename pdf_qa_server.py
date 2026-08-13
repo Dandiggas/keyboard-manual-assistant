@@ -55,9 +55,16 @@ qdrant_client = QdrantClient(
     port=int(os.getenv("QDRANT_PORT", "6333")),
 )
 EMBEDDINGS_SERVICE_URL = os.getenv("EMBEDDINGS_SERVICE_URL", "http://localhost:8080")
-LOCALAI_URL = os.getenv("LOCALAI_URL", "http://localhost:8081/v1")
-LLM_MODEL = "llama-3.1-8b-instruct"
+LLM_BASE_URL = os.getenv(
+    "LLM_BASE_URL", "http://localhost:12434/engines/v1"
+).rstrip("/")
+LLM_MODEL = os.getenv("LLM_MODEL", "ai/qwen3.5:35B-A3B-Q4_K_M")
+LLM_TEMPERATURE = 0.1
+LLM_MAX_TOKENS = 512
 RETRIEVAL_LIMIT = 2
+RETRIEVAL_CANDIDATE_LIMIT = max(
+    RETRIEVAL_LIMIT, int(os.getenv("RETRIEVAL_CANDIDATE_LIMIT", "20"))
+)
 # Cosine similarity floor for retrieved chunks. Below it, the request refuses
 # deterministically instead of trusting the LLM to notice weak evidence.
 # Set to 0 to disable (pre-guardrail behavior, useful for before/after evals).
@@ -146,6 +153,29 @@ def partition_results_by_score(
         else:
             kept.append(result)
     return kept, rejected
+
+
+def search_qdrant_points(
+    client: Any, collection_name: str, query_vector: List[float], limit: int
+) -> List[Any]:
+    """Search Qdrant across the current and legacy Python client APIs."""
+    query_points = getattr(client, "query_points", None)
+    if callable(query_points):
+        response = query_points(
+            collection_name=collection_name,
+            query=query_vector,
+            limit=limit,
+        )
+        return list(response.points)
+
+    legacy_search = getattr(client, "search")
+    return list(
+        legacy_search(
+            collection_name=collection_name,
+            query_vector=query_vector,
+            limit=limit,
+        )
+    )
 
 
 def log_event(log_method, event: str, request_id: str, **fields: Any) -> None:
@@ -458,6 +488,21 @@ QUESTION_STOPWORDS = {
     "your",
 }
 
+# These words occur throughout keyboard manuals and add little precision to a
+# lexical rerank. They remain available as a fallback when a query has no more
+# specific term.
+GENERIC_RETRIEVAL_TERMS = {
+    "button",
+    "buttons",
+    "change",
+    "keyboard",
+    "manual",
+    "play",
+    "select",
+    "setting",
+    "settings",
+}
+
 
 def extract_query_keywords(question: str) -> List[str]:
     keywords: List[str] = []
@@ -467,6 +512,33 @@ def extract_query_keywords(question: str) -> List[str]:
         if token not in keywords:
             keywords.append(token)
     return keywords
+
+
+def rerank_retrieval_results(
+    question: str, results: List[Any], limit: int = RETRIEVAL_LIMIT
+) -> List[Any]:
+    """Promote chunks containing specific query terms, preserving dense order on ties."""
+    if limit <= 0 or not results:
+        return []
+
+    query_keywords = extract_query_keywords(question)
+    specific_terms = [
+        keyword
+        for keyword in query_keywords
+        if keyword not in GENERIC_RETRIEVAL_TERMS
+    ]
+    rerank_terms = specific_terms or query_keywords
+
+    def lexical_match_count(result: Any) -> int:
+        chunk_text, _ = normalize_payload(getattr(result, "payload", {}))
+        chunk_tokens = set(re.findall(r"[a-z0-9]+", chunk_text.lower()))
+        return sum(term in chunk_tokens for term in rerank_terms)
+
+    ranked = sorted(
+        enumerate(results),
+        key=lambda item: (-lexical_match_count(item[1]), item[0]),
+    )
+    return [result for _, result in ranked[:limit]]
 
 
 def build_chunk_preview(
@@ -539,15 +611,6 @@ class QuestionRequest(BaseModel):
     session_id: Optional[str] = None
 
 
-def format_llama_prompt(system_content: str, user_content: str) -> str:
-    """Format prompt for Llama 3.1 Instruct with proper tokens"""
-    return (
-        f"<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n"
-        f"{system_content}<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n"
-        f"{user_content}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
-    )
-
-
 def build_system_prompt(context: str) -> str:
     system_content = (
         "You are a keyboard manual assistant. You answer questions about keyboards "
@@ -566,8 +629,51 @@ def build_system_prompt(context: str) -> str:
     return system_content
 
 
+def build_llm_messages(question: str, context: str) -> List[Dict[str, str]]:
+    return [
+        {"role": "system", "content": build_system_prompt(context)},
+        {"role": "user", "content": question},
+    ]
+
+
+def build_llm_request(question: str, context: str) -> Dict[str, Any]:
+    return {
+        "model": LLM_MODEL,
+        "messages": build_llm_messages(question, context),
+        "chat_template_kwargs": {"enable_thinking": False},
+        "temperature": LLM_TEMPERATURE,
+        "stream": True,
+        "max_tokens": LLM_MAX_TOKENS,
+    }
+
+
 def build_formatted_prompt(question: str, context: str) -> str:
-    return format_llama_prompt(build_system_prompt(context), question)
+    """Plain-text representation used only for estimated prompt token counts."""
+    return "\n\n".join(
+        f"{message['role']}: {message['content']}"
+        for message in build_llm_messages(question, context)
+    )
+
+
+def extract_stream_content(chunk: Dict[str, Any]) -> str:
+    """Extract text from OpenAI-compatible chat streaming and fallback payloads."""
+    choices = chunk.get("choices") or []
+    if not choices:
+        return ""
+
+    choice = choices[0]
+    delta = choice.get("delta") or {}
+    content = delta.get("content")
+    if isinstance(content, str):
+        return content
+
+    message = choice.get("message") or {}
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+
+    legacy_text = choice.get("text")
+    return legacy_text if isinstance(legacy_text, str) else ""
 
 
 def process_pdf(file_path: str, request_id: str) -> Tuple[str, Dict[str, Any]]:
@@ -715,16 +821,7 @@ def setup_collection(collection_name: str, vector_size: int, request_id: str) ->
 async def query_llm(
     prompt: str, context: str, request_id: str, stage_timings: Dict[str, float]
 ):
-    formatted_prompt = build_formatted_prompt(prompt, context)
-
-    data = {
-        "model": LLM_MODEL,
-        "prompt": formatted_prompt,
-        "temperature": 0.3,
-        "stop": ["<|eot_id|>", "<|end_of_text|>"],
-        "stream": True,
-        "max_tokens": 1024,
-    }
+    data = build_llm_request(prompt, context)
 
     with track_stage(
         stage_timings,
@@ -737,7 +834,7 @@ async def query_llm(
         timeout = aiohttp.ClientTimeout(total=LLM_TIMEOUT_SECONDS)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(
-                f"{LOCALAI_URL}/completions", json=data
+                f"{LLM_BASE_URL}/chat/completions", json=data
             ) as response:
                 if response.status != 200:
                     raise_http_error(
@@ -765,8 +862,8 @@ async def query_llm(
 
                     try:
                         chunk = json.loads(line)
-                        if chunk.get("choices") and chunk["choices"][0].get("text"):
-                            content = chunk["choices"][0]["text"]
+                        content = extract_stream_content(chunk)
+                        if content:
                             yield content
 
                     except json.JSONDecodeError:
@@ -1163,7 +1260,10 @@ async def ask_question(request: QuestionRequest):
                         model=LLM_MODEL,
                         input={"question": request.question, "context": context},
                         metadata={"request_id": request_id},
-                        model_parameters={"temperature": 0.3, "max_tokens": 1024},
+                        model_parameters={
+                            "temperature": LLM_TEMPERATURE,
+                            "max_tokens": LLM_MAX_TOKENS,
+                        },
                     ) as generation_observation:
                         async for chunk in query_llm(
                             request.question, context, request_id, stage_timings
@@ -1249,6 +1349,7 @@ async def ask_question(request: QuestionRequest):
                     "retrieval",
                     pdf_id=request.pdf_id,
                     top_k=RETRIEVAL_LIMIT,
+                    candidate_k=RETRIEVAL_CANDIDATE_LIMIT,
                 ):
                     with optional_langfuse_observation(
                         name="retrieve-context",
@@ -1257,18 +1358,23 @@ async def ask_question(request: QuestionRequest):
                             "question": request.question,
                             "pdf_id": request.pdf_id,
                             "top_k": RETRIEVAL_LIMIT,
+                            "candidate_k": RETRIEVAL_CANDIDATE_LIMIT,
                         },
                         metadata={"request_id": request_id},
                     ) as retrieval_observation:
                         raw_results = await anyio.to_thread.run_sync(
-                            lambda: qdrant_client.search(
-                                collection_name=request.pdf_id,
-                                query_vector=question_embedding,
-                                limit=RETRIEVAL_LIMIT,
+                            lambda: search_qdrant_points(
+                                qdrant_client,
+                                request.pdf_id,
+                                question_embedding,
+                                RETRIEVAL_CANDIDATE_LIMIT,
                             )
                         )
-                        results, rejected_results = partition_results_by_score(
+                        eligible_results, rejected_results = partition_results_by_score(
                             raw_results, MIN_RETRIEVAL_SCORE
+                        )
+                        results = rerank_retrieval_results(
+                            request.question, eligible_results, RETRIEVAL_LIMIT
                         )
                         if not results:
                             request_failure_category = FAILURE_RETRIEVAL_MISS
@@ -1281,6 +1387,7 @@ async def ask_question(request: QuestionRequest):
                                 stage="retrieval",
                                 status="degraded",
                                 top_k=RETRIEVAL_LIMIT,
+                                candidate_k=RETRIEVAL_CANDIDATE_LIMIT,
                                 min_score=MIN_RETRIEVAL_SCORE,
                                 rejected_count=len(rejected_results),
                                 failure_category=request_failure_category,
@@ -1297,6 +1404,8 @@ async def ask_question(request: QuestionRequest):
                             output={
                                 "results": sources,
                                 "result_count": len(sources),
+                                "candidate_count": len(raw_results),
+                                "eligible_count": len(eligible_results),
                                 "rejected_below_threshold": rejected_sources,
                                 "min_score": MIN_RETRIEVAL_SCORE,
                             },
@@ -1413,7 +1522,10 @@ async def ask_question(request: QuestionRequest):
                         "pdf_id": request.pdf_id,
                         "source_chunk_ids": [source.get("chunk_id") for source in sources],
                     },
-                    model_parameters={"temperature": 0.3, "max_tokens": 1024},
+                    model_parameters={
+                        "temperature": LLM_TEMPERATURE,
+                        "max_tokens": LLM_MAX_TOKENS,
+                    },
                 ) as generation_observation:
                     async for chunk in query_llm(
                         request.question, context, request_id, stage_timings

@@ -1,0 +1,18 @@
+{
+  "name": "keyboard-manual-assistant-evals",
+  "private": true,
+  "scripts": {
+    "eval:promptfoo": "PROMPTFOO_PYTHON=.venv/bin/python promptfoo eval -c promptfooconfig.yaml",
+    "eval:promptfoo:view": "promptfoo view"
+  },
+  "devDependencies": {
+    "promptfoo": "0.122.0"
+  },
+  "overrides": {
+    "adm-zip": "0.6.0",
+    "sharp": "0.35.0",
+    "@ai-sdk/provider-utils": {
+      "undici": "6.28.0"
+    }
+  }
+}

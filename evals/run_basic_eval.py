@@ -89,7 +89,10 @@ def evaluate_case(case: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any
         if case.get("require_sources") and not sources:
             passed = False
             reasons.append("No supporting sources returned")
-        expected_phrases = [phrase.lower() for phrase in case.get("expected_phrases", [])]
+        expected_phrases = [
+            phrase.lower()
+            for phrase in case.get("expected_strings", case.get("expected_phrases", []))
+        ]
         for phrase in expected_phrases:
             if phrase not in answer_lower:
                 passed = False

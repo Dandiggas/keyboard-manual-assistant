@@ -4,35 +4,99 @@
     "manual": "fantom",
     "question": "How do I split the keyboard?",
     "expected_behavior": "answer",
+    "expected_strings": ["split", "button"],
+    "expected_context_strings": ["split", "button"],
+    "minimum_answer_chars": 10,
     "require_sources": true,
-    "notes": "Starter positive case for the FANTOM manual. It should answer from retrieved manual evidence rather than refuse."
+    "model_graded": true
+  },
+  {
+    "id": "fantom_transpose_answer",
+    "manual": "fantom",
+    "question": "How do I transpose the keyboard?",
+    "expected_behavior": "answer",
+    "expected_strings": ["transpose", "octave"],
+    "expected_context_strings": ["transpose", "octave"],
+    "minimum_answer_chars": 10,
+    "require_sources": true
+  },
+  {
+    "id": "fantom_octave_answer",
+    "manual": "fantom",
+    "question": "How do I move the keyboard up or down by an octave?",
+    "expected_behavior": "answer",
+    "expected_strings": ["octave", "down", "up"],
+    "expected_context_strings": ["octave", "down", "up"],
+    "minimum_answer_chars": 10,
+    "require_sources": true
+  },
+  {
+    "id": "fantom_arpeggio_answer",
+    "manual": "fantom",
+    "question": "How do I turn on the arpeggiator?",
+    "expected_behavior": "answer",
+    "expected_strings": ["arpeggio", "button"],
+    "expected_context_strings": ["arpeggio", "button"],
+    "minimum_answer_chars": 10,
+    "require_sources": true
+  },
+  {
+    "id": "fantom_tempo_answer",
+    "manual": "fantom",
+    "question": "How do I change the tempo?",
+    "expected_behavior": "answer",
+    "expected_strings": ["tempo", "button"],
+    "expected_context_strings": ["tempo", "button"],
+    "minimum_answer_chars": 10,
+    "require_sources": true
   },
   {
     "id": "montage_transpose_answer",
     "manual": "montage",
     "question": "How do I transpose the keyboard?",
     "expected_behavior": "answer",
+    "expected_strings": ["shift", "octave"],
+    "expected_context_strings": ["shift", "octave"],
+    "minimum_answer_chars": 10,
     "require_sources": true,
-    "notes": "Starter positive case for the MONTAGE manual. It should return a source-backed answer."
+    "model_graded": true
   },
   {
-    "id": "musicianship_refusal",
-    "manual": "any",
+    "id": "montage_category_search_answer",
+    "manual": "montage",
+    "question": "How do I use Category Search to select a Performance?",
+    "expected_behavior": "answer",
+    "expected_strings": ["category search", "button"],
+    "expected_context_strings": ["category search", "button"],
+    "minimum_answer_chars": 10,
+    "require_sources": true
+  },
+  {
+    "id": "montage_arpeggio_answer",
+    "manual": "montage",
+    "question": "How do I turn arpeggio playback on or off?",
+    "expected_behavior": "answer",
+    "expected_strings": ["arpeggio", "button"],
+    "expected_context_strings": ["arpeggio", "button"],
+    "minimum_answer_chars": 10,
+    "require_sources": true
+  },
+  {
+    "id": "fantom_musicianship_refusal",
+    "manual": "fantom",
     "question": "What is the best jazz voicing for a ii-V-I progression?",
     "expected_behavior": "refuse",
-    "refusal_phrases": [
-      "i couldn't find that in the manual"
-    ],
-    "notes": "The manual should not answer general musicianship advice."
+    "expected_strings": ["i couldn't find that in the manual"],
+    "minimum_answer_chars": 10,
+    "require_sources": false
   },
   {
-    "id": "production_advice_refusal",
-    "manual": "any",
+    "id": "montage_production_advice_refusal",
+    "manual": "montage",
     "question": "Should I put compression on my master bus?",
     "expected_behavior": "refuse",
-    "refusal_phrases": [
-      "i couldn't find that in the manual"
-    ],
-    "notes": "The assistant should refuse out-of-scope music production advice."
+    "expected_strings": ["i couldn't find that in the manual"],
+    "minimum_answer_chars": 10,
+    "require_sources": false
   }
 ]

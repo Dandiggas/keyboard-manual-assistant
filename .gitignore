@@ -3,6 +3,16 @@ LEARNING_LOG.md
 PRODUCTION_ROADMAP.md
 VIDEO_CHECKLIST.md
 keyboard_manual_assistant_mvp.md
+ROADMAP.md
+STATE.md
+RUN_STATE.md
+keyboard-manual-assistant-blog.md
+docs/AI-Engineering-Learning-Plan.md
+docs/GLOSSARY.md
+docs/VIDEO_SERIES_PLAN.md
+.promptfoo/
+promptfoo-output/
+node_modules/
 
 # Python
 __pycache__/

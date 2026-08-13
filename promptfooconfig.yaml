@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+
+description: Live Keyboard Manual Assistant RAG regression suite
+
+prompts:
+  - "{{question}}"
+
+providers:
+  - id: file://evals/promptfoo_provider.py
+    label: live-keyboard-rag
+    config:
+      base_url: http://localhost:9000
+      qdrant_url: http://localhost:6333
+      judge_model: ai/qwen3.5:35B-A3B-Q4_K_M
+      judge_timeout_seconds: 180
+
+tests:
+  - file://evals/promptfoo_cases.py:generate_tests
